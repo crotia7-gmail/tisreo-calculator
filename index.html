@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>提斯雷奥之契 · 摆阵计算器</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <button id="btnPool" class="primary" style="float:right;padding:8px 18px;font-size:14px">👥 英雄池</button>
+  <h1>提斯雷奥之契 · 摆阵计算器</h1>
+  <div class="sub">梦幻模拟战 — 综合之契 + 制木/铸铁/采石三坊之契，全局英雄互斥，优先第一阵最大化、其余综合最大化</div>
+  <div class="row" id="themeRow" style="margin-top:8px;gap:6px"></div>
+</header>
+<main>
+  <div class="left">
+    <div id="scoreBar"></div>
+    <div class="row" id="tabs" style="margin-bottom:8px"></div>
+    <div id="board"><svg id="svg" viewBox="0 0 100 100" preserveAspectRatio="none"></svg></div>
+    <div class="card" id="pickerCard" style="margin-top:10px">
+      <h3>当前摆放 <span class="hint">（先点上方格子，再点下方候选）</span></h3>
+      <div id="picker"></div>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button id="btnOptimize" class="primary">⚡ 计算最优摆放</button>
+      <button id="btnClear">清空全部</button>
+      <button id="btnUndo" title="Ctrl+Z">↩ 撤销</button>
+      <span id="saveStatus" class="hint"></span>
+    </div>
+    <div class="row hint" style="margin-top:6px">
+      <span class="legend"><span>连线：<b style="color:var(--c0)">淡黄=0 条</b><b style="color:var(--c1)">深蓝=1 条</b><b style="color:var(--c2)">蓝=2 条</b><b style="color:var(--c3)">亮青=3 条</b></span></span>
+    </div>
+    <div class="card" id="result" style="margin-top:10px;display:none">
+      <h3>最优摆放结果 <button id="btnApply" style="float:right;padding:2px 10px">应用</button><button id="btnBack" style="float:right;padding:2px 10px;margin-right:6px">回到当前</button></h3>
+      <div id="resultBody"></div>
+    </div>
+  </div>
+  <div class="right">
+    <div class="card">
+      <h3>优化设置</h3>
+      <div class="row">
+        <label><input type="checkbox" id="lexMode" checked> 优先第一阵</label>
+        <label>寻优强度 <select id="saMs"><option value="1200">快速</option><option value="4000" selected>标准</option><option value="12000">强力(约12秒)</option></select></label>
+        <span class="hint">加成固定：每条契约 +0.5%、每颗星 +0.1%。勾选＝先最大化「综合之契」，在其不降的前提下再最大化其余三阵之和；不勾＝按 3×综合+木+铁+石 求总产量最大。</span>
+      </div>
+    </div>
+  </div>
+</main>
+<div id="poolMask">
+  <div id="poolDlg">
+    <h3>英雄池（全局共享）
+      <button id="poolClose" class="mini" style="float:right">✕ 关闭</button>
+      <button id="btnAddHero" style="float:right;padding:2px 10px;margin-right:6px">＋ 添加英雄</button>
+    </h3>
+    <div class="row" style="margin-bottom:6px">
+      <input type="text" id="searchName" placeholder="搜名字…" style="width:110px">
+      <span class="hint" id="poolCount"></span>
+      <span class="hint" id="poolLegend" title="头像后的剑形图标表示该英雄已在法阵上阵；悬停图标可查看所在法阵与格子">⚔ 已上阵</span>
+      <button id="btnFilterClear" class="mini">清除过滤</button>
+    </div>
+    <div class="row" style="margin-bottom:2px"><span class="hint">阵营过滤（可多选·满足其一）</span></div>
+    <div class="row" id="filterTag" style="margin-bottom:6px"></div>
+    <div class="row" style="margin-bottom:2px"><span class="hint">兵种过滤（可多选·满足其一）</span></div>
+    <div class="row" id="filterUnit" style="margin-bottom:6px"></div>
+    <div class="hint" style="margin-bottom:6px">行内直接改星级/兵种（点星设级；兵种开关仅列该英雄可转职兵种，点图标解锁/收回）；名字/阵营只读；剑形图标=已上阵（悬停看格子）；垃圾桶图标=删除（带确认）。同一英雄四阵总共只占一格。</div>
+    <div id="heroes"></div>
+  </div>
+</div>
+<div id="archMask">
+  <div id="archDlg">
+    <h3>添加英雄 <span class="hint" id="archCount"></span>
+      <button id="archUpdate" class="mini" style="float:right;margin-right:6px">更新</button>
+      <button id="archClose" class="mini" style="float:right">✕ 关闭</button>
+    </h3>
+    <div class="row" style="margin-bottom:6px">
+      <input type="text" id="archSearch" placeholder="搜名字 / 昵称…" style="width:150px">
+      <label class="hint"><input type="checkbox" id="archHideIn" checked> 隐藏已在池</label>
+      <span class="hint" id="archShown"></span>
+      <button id="archFilterClear" class="mini">清除过滤</button>
+      <button id="archAddSel" class="primary mini" style="margin-left:auto">＋ 添加勾选 (0)</button>
+    </div>
+    <div class="row" style="margin-bottom:2px"><span class="hint">阵营过滤（可多选·满足其一）</span></div>
+    <div class="row" id="archCamps" style="margin-bottom:6px"></div>
+    <div class="row" style="margin-bottom:2px"><span class="hint">兵种过滤（可多选·满足其一）</span></div>
+    <div class="row" id="archUnits" style="margin-bottom:6px"></div>
+    <div id="archGrid"></div>
+    <div class="hint" id="archMsg" style="margin-top:6px"></div>
+  </div>
+</div>
+  <script src="model.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,696 @@
+// Application logic: state, scoring, optimizer, rendering, dialogs, persistence, archive, themes.
+/* global UNITS, TAG_NAMES, TAG_ICONS, CIRCLES, SLOT_IDS, SLOT_CIRCLE, UNIT_ALIAS, campIdx, unitIdx, SEED_HEROES */
+/* ================= state ================= */
+let tagNames = [...TAG_NAMES];
+let heroes = [];   // {id,name,stars,tags:[bool×12],unit:[bool×9]}
+let heroSeq=1, selSlot=null, curCircle=0;
+let filterTags=new Set(), filterUnits=new Set(); // multi-select filters: OR within group, AND across groups
+let undoStack=[], searchQ='';
+let slotUnit = {}; SLOT_IDS.forEach(s=>slotUnit[s]=CIRCLES[SLOT_CIRCLE[s]].unitDef[s]);
+let assign = {}; SLOT_IDS.forEach(s=>assign[s]=null);
+
+const $ = id=>document.getElementById(id);
+let heroMap=new Map();
+const heroById=id=>heroMap.get(id)||null;
+const starIcon=(f,s=12)=>`<svg width="${s}" height="${s}" viewBox="0 0 24 24" style="vertical-align:-1px"><path d="M12 2.5l2.9 6.2 6.6.8-4.9 4.6 1.3 6.6-5.9-3.3-5.9 3.3 1.3-6.6L2.5 9.5l6.6-.8z" fill="${f?'var(--gold)':'none'}" stroke="${f?'none':'var(--dim)'}" stroke-width="1.5"/></svg>`;
+const SVG={
+  trash:'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 10v6M14 10v6"/></svg>',
+  sword:'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 17.5L3 6V3h3l11.5 11.5M13 19l6-6M16 16l4 4M19 21l2-2"/></svg>',
+  plus:'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+  x:'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>',
+  users:'<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
+  refresh:'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6M1 20v-6h6M3.5 9a9 9 0 0 1 14.9-3.4L23 10M1 14l4.6 4.4A9 9 0 0 0 20.5 15"/></svg>',
+};
+let AVA_INDEX={};
+let ICON_INDEX={};
+const avaSrc=name=>AVA_INDEX[name]?('assets/avatars/'+AVA_INDEX[name]):'';
+function avaImg(name,size,cls){
+  const s=avaSrc(name); if(!s) return null;
+  const img=document.createElement('img'); img.src=s; img.className=cls||'ava';
+  img.style.width=img.style.height=size+'px'; img.loading='lazy'; img.onerror=()=>img.remove();
+  return img;
+}
+function starPick(cur,onSet){
+  const w=document.createElement('span'); w.className='starPick';
+  for(let i=0;i<6;i++){
+    const b=document.createElement('button'); b.type='button';
+    b.className='sp'+(i<cur?' on':''); b.innerHTML=starIcon(i<cur,14);
+    b.title=(i+1)+'★'+(cur===i+1?'（再点清零）':'');
+    b.onclick=()=>onSet(cur===i+1?0:i+1);
+    w.appendChild(b);
+  }
+  return w;
+}
+const heroTipHTML=h=>`${avaSrc(h.name)?`<img src="${avaSrc(h.name)}" style="width:28px;height:28px;border-radius:0;object-fit:cover;float:left;margin-right:8px" onerror="this.remove()">`:''}<div class="tipName">${escAttr(h.name)}</div><div class="tipStars">${Array.from({length:6},(_,i)=>starIcon(i<h.stars)).join('')}</div><div>阵营：${escAttr(tagNames.filter((n,i)=>h.tags[i]).join('、')||'无')}</div><div>兵种：${escAttr(UNITS.filter((u,i)=>h.unit[i]).map(u=>u.n).join('、')||'无')}</div>${h.dropped&&h.dropped.length?`<div class="hint">未纳入：${escAttr(h.dropped.join('、'))}（四阵均无此要求）</div>`:''}`;
+const escAttr=s=>s.replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');
+const wLine=()=>0.5; // weights fixed (customization removed 2026-12)
+const wStar=()=>0.1;
+const lex=()=>$('lexMode').checked;
+const icon=(i,s)=>ICON_INDEX.camp&&ICON_INDEX.camp[i]?`<img class="icn" src="assets/icons/${ICON_INDEX.camp[i]}" width="${s}" height="${s}" title="${tagNames[i]}" alt="${tagNames[i]}">`:`<svg class="icn" viewBox="0 0 24 24" width="${s}" height="${s}" title="${tagNames[i]}">${TAG_ICONS[i]}</svg>`;
+const unitIcon=(u,s)=>ICON_INDEX.unit&&ICON_INDEX.unit[u]?`<img class="icn" src="assets/icons/${ICON_INDEX.unit[u]}" width="${s}" height="${s}" title="${UNITS[u].n}" alt="${UNITS[u].n}">`:`<svg class="icn" viewBox="0 0 24 24" width="${s}" height="${s}" title="${UNITS[u].n}">${UNITS[u].c}</svg>`; // official tile icons (final choice; built-in square base is the official look)
+
+/* ================= scoring ================= */
+function sharedCount(h1,h2){ let n=0; for(let i=0;i<12;i++) if(h1.tags[i]&&h2.tags[i]) n++; return n; }
+function circleDetail(a,cid){
+  let lines=0, stars=0;
+  for(const e of CIRCLES[cid].edges){ const [s1,s2]=e.split('|'); const h1=heroById(a[s1]), h2=heroById(a[s2]); if(h1&&h2) lines+=sharedCount(h1,h2); }
+  for(const s of CIRCLES[cid].slots){ const h=heroById(a[s]); if(h) stars+=h.stars; }
+  return { lines, stars, bonus: lines*wLine()+stars*wStar() };
+}
+function scoreAll(a){
+  const per=CIRCLES.map(c=>circleDetail(a,c.id));
+  const rest=per[1].bonus+per[2].bonus+per[3].bonus;
+  const goal= lex() ? per[0].bonus*10000+rest : 3*per[0].bonus+rest;
+  return { per, goal, total3:3*per[0].bonus+rest };
+}
+
+/* ================= optimizer (multi-start hill climb, cross-circle exclusivity) ================= */
+function eligibleFor(slot){ return heroes.filter(h=>h.unit[slotUnit[slot]]); }
+function randomFill(){
+  const a={}, used=new Set();
+  for(const s of [...SLOT_IDS].sort(()=>Math.random()-0.5)){
+    const c=eligibleFor(s).filter(h=>!used.has(h.id));
+    if(c.length){ const h=c[Math.floor(Math.random()*c.length)]; a[s]=h.id; used.add(h.id); } else a[s]=null;
+  }
+  return a;
+}
+function hillClimb(a0){
+  let a={...a0}, cur=scoreAll(a).goal, improved=true;
+  while(improved){
+    improved=false; let bestDelta=0, best=null;
+    const filled=SLOT_IDS.filter(s=>a[s]!=null);
+    for(let i=0;i<filled.length;i++) for(let j=i+1;j<filled.length;j++){
+      const s1=filled[i], s2=filled[j];
+      const h1=heroById(a[s1]), h2=heroById(a[s2]);
+      if(!h1.unit[slotUnit[s2]]||!h2.unit[slotUnit[s1]]) continue;
+      const t={...a}; t[s1]=h2.id; t[s2]=h1.id;
+      const d=scoreAll(t).goal-cur;
+      if(d>bestDelta+1e-9){bestDelta=d;best=t;}
+    }
+    const used=new Set(Object.values(a).filter(x=>x));
+    for(const s of SLOT_IDS){
+      for(const h of eligibleFor(s).filter(h=>!used.has(h.id))){
+        const t={...a}; t[s]=h.id;
+        const d=scoreAll(t).goal-cur;
+        if(d>bestDelta+1e-9){bestDelta=d;best=t;}
+      }
+      if(a[s]!=null){ const t={...a}; t[s]=null; const d=scoreAll(t).goal-cur; if(d>bestDelta+1e-9){bestDelta=d;best=t;} }
+    }
+    if(best){ a=best; cur+=bestDelta; improved=true; }
+  }
+  return {a,cur};
+}
+function optimize(){
+  // time-budget scheduling: multi-start hill climb baseline -> simulated annealing refinement, best-so-far kept throughout
+  const ms=+($('saMs').value||4000);
+  const t0=Date.now();
+  let best={a:{...assign},cur:scoreAll(assign).goal};
+  const take=r=>{ if(r.cur>best.cur+1e-9)best=r; };
+  take(hillClimb(assign));
+  take(hillClimb(greedyFill()));
+  while(Date.now()-t0<ms*0.3){ take(hillClimb(randomFill())); }
+  while(Date.now()-t0<ms){
+    take(anneal(best.a, Math.min(900, ms-(Date.now()-t0))));
+  }
+  take(hillClimb(best.a));
+  return {assign:best.a, goal:best.cur};
+}
+function greedyFill(){
+  const a={}; SLOT_IDS.forEach(s=>a[s]=null); const used=new Set();
+  for(const s of [...SLOT_IDS].sort(()=>Math.random()-0.5)){
+    let bh=null,bg=-1;
+    for(const h of eligibleFor(s).filter(h=>!used.has(h.id))){
+      const t={...a}; t[s]=h.id; const g=scoreAll(t).goal;
+      if(g>bg+1e-9){bg=g;bh=h;}
+    }
+    if(bh){a[s]=bh.id;used.add(bh.id);}
+  }
+  return a;
+}
+function propose(a){
+  const r=Math.random();
+  const filled=SLOT_IDS.filter(s=>a[s]!=null);
+  const used=new Set(Object.values(a).filter(x=>x));
+  if(r<0.4){ // swap an unplaced hero into a slot (half the time greedily pick max shared camps with neighbors)
+    const s=SLOT_IDS[Math.floor(Math.random()*SLOT_IDS.length)];
+    const c=eligibleFor(s).filter(h=>!used.has(h.id));
+    if(!c.length) return null;
+    let pick;
+    if(Math.random()<0.5){
+      const hs=[];
+      for(const e of CIRCLES[SLOT_CIRCLE[s]].edges){ const p=e.split('|'); if(p[0]===s||p[1]===s){ const o=heroById(a[p[0]===s?p[1]:p[0]]); if(o)hs.push(o); } }
+      let bs=-1; pick=c[0];
+      for(const h of c){ let sc=0; for(const o of hs) sc+=sharedCount(h,o); if(sc>bs){bs=sc;pick=h;} }
+    } else pick=c[Math.floor(Math.random()*c.length)];
+    const t={...a}; t[s]=pick.id; return t;
+  }
+  if(r<0.75 && filled.length>1){ // swap between slots
+    const s1=filled[Math.floor(Math.random()*filled.length)], s2=filled[Math.floor(Math.random()*filled.length)];
+    if(s1===s2) return null;
+    const h1=heroById(a[s1]), h2=heroById(a[s2]);
+    if(!h1.unit[slotUnit[s2]]||!h2.unit[slotUnit[s1]]) return null;
+    const t={...a}; t[s1]=h2.id; t[s2]=h1.id; return t;
+  }
+  if(filled.length){ // move to an empty slot
+    const empt=SLOT_IDS.filter(s=>a[s]==null);
+    if(!empt.length) return null;
+    const s1=filled[Math.floor(Math.random()*filled.length)]; const h=heroById(a[s1]);
+    const cands=empt.filter(s=>h.unit[slotUnit[s]]);
+    if(!cands.length) return null;
+    const t={...a}; t[s1]=null; t[cands[Math.floor(Math.random()*cands.length)]]=h.id; return t;
+  }
+  return null;
+}
+function anneal(seed,ms){
+  let a={...seed}, cur=scoreAll(a).goal, bestA={...a}, best=cur;
+  const end=Date.now()+ms; let T=0.6;
+  while(Date.now()<end){
+    for(let k=0;k<300;k++){
+      const t=propose(a); if(!t) continue;
+      const g=scoreAll(t).goal, d=g-cur;
+      if(d>=0 || Math.random()<Math.exp(d/T)){
+        a=t; cur=g;
+        if(cur>best+1e-9){best=cur;bestA={...a};}
+      }
+    }
+    T*=0.96; if(T<0.004) T=0.6; // periodic reheating
+  }
+  return {a:bestA, cur:best};
+}
+
+/* ================= rendering ================= */
+function renderTabs(){
+  const box=$('tabs'); box.innerHTML='';
+  const sc=scoreAll(assign);
+  CIRCLES.forEach(c=>{
+    const b=document.createElement('button');
+    b.className='tab'+(c.id===curCircle?' on':'');
+    b.textContent=`${c.short} +${sc.per[c.id].bonus.toFixed(1)}%`;
+    b.title=c.name;
+    b.onclick=()=>{curCircle=c.id; selSlot=null; renderAll();};
+    box.appendChild(b);
+  });
+}
+function renderFilterChips(){
+  const tb=$('filterTag'); tb.innerHTML='';
+  tagNames.forEach((n,i)=>{
+    const b=document.createElement('span'); b.className='fbtn '+(filterTags.has(i)?'on':'off');
+    b.innerHTML=icon(i,14)+'<span>'+n+'</span>';
+    b.onclick=()=>{ filterTags.has(i)?filterTags.delete(i):filterTags.add(i); renderFilterChips(); renderHeroes(); };
+    tb.appendChild(b);
+  });
+  const ub=$('filterUnit'); ub.innerHTML='';
+  UNITS.forEach((u,i)=>{
+    const b=document.createElement('span'); b.className='fbtn '+(filterUnits.has(i)?'on':'off');
+    b.innerHTML=unitIcon(i,14)+'<span>'+u.n+'</span>';
+    b.onclick=()=>{ filterUnits.has(i)?filterUnits.delete(i):filterUnits.add(i); renderFilterChips(); renderHeroes(); };
+    ub.appendChild(b);
+  });
+}
+function renderHeroes(){
+  heroMap=new Map(heroes.map(h=>[h.id,h]));
+  const box=$('heroes'); const keepScroll=box.scrollTop; box.innerHTML='';
+  let list=[...heroes];
+  list.sort((a,b)=>(a.seq!=null?a.seq:1e9)-(b.seq!=null?b.seq:1e9)||a.id-b.id); // fixed ascending release order (seq)
+  if(filterTags.size) list=list.filter(h=>[...filterTags].some(i=>h.tags[i]));
+  if(filterUnits.size) list=list.filter(h=>[...filterUnits].some(i=>h.unit[i]));
+  if(searchQ) list=list.filter(h=>h.name.toLowerCase().includes(searchQ));
+  $('poolCount').textContent=`显示 ${list.length}/${heroes.length}`;
+  const bp=$('btnPool'); if(bp) bp.innerHTML=SVG.users+' 英雄池 '+heroes.length;
+  for(const h of list){
+    const row=document.createElement('div'); row.className='heroRow'; row.dataset.tip=heroTipHTML(h);
+    const rav=avaImg(h.name,32,'rowAva'); if(rav) row.appendChild(rav);
+    const dep=document.createElement('span'); dep.className='deployIcn';
+    const placed=Object.values(assign).includes(h.id);
+    dep.innerHTML=placed?SVG.sword:'';
+    if(placed) dep.title='已上阵：'+placedIn(h.id);
+    row.appendChild(dep);
+    const nm=document.createElement('b'); nm.className='hname'; nm.textContent=h.name;
+    const step=starPick(h.stars, v=>{ pushUndo(); h.stars=v; renderHeroes(); renderAll(); });
+    const tg=document.createElement('span'); tg.className='icons'; tg.innerHTML=h.tags.map((t,i)=>t?icon(i,15):'').join('');
+    const un=document.createElement('span'); un.className='icons units';
+    (h.jobs||UNITS.map((_,i)=>i)).forEach(i=>{
+      const u=UNITS[i];
+      const b=document.createElement('button'); b.className='unitTgl'+(h.unit[i]?' on':' off');
+      b.title=u.n+(h.unit[i]?'（已解锁·点击收回）':'（未解锁·点击解锁，对应转职）');
+      b.innerHTML=unitIcon(i,15);
+      b.onclick=()=>{
+        const next=!h.unit[i];
+        if(!next&&h.unit.filter(Boolean).length===1){ alert('至少保留一个兵种'); return; }
+        pushUndo(); h.unit[i]=next;
+        SLOT_IDS.forEach(s=>{ if(assign[s]===h.id&&!h.unit[slotUnit[s]]) assign[s]=null; });
+        renderHeroes(); renderAll();
+      };
+      un.appendChild(b);
+    });
+    row.append(nm,tg,step,un);
+    if(h.dropped&&h.dropped.length){ const dr=document.createElement('span'); dr.className='drops'; dr.innerHTML=h.dropped.map(t=>`<span class="dropTag" title="${escAttr(t)}：不在计算器兵种表，四阵均无此要求">${escAttr(t)}</span>`).join(''); row.appendChild(dr); }
+    const del=document.createElement('button'); del.className='mini danger'; del.style.marginLeft='auto'; del.innerHTML=SVG.trash; del.title='删除英雄';
+    del.onclick=()=>{ if(!confirm('删除英雄「'+h.name+'」？若已上阵会同时清掉其格子。')) return;
+      pushUndo(); heroes=heroes.filter(x=>x!==h); SLOT_IDS.forEach(s=>{if(assign[s]===h.id)assign[s]=null;}); renderHeroes(); renderAll(); };
+    row.append(del);
+    box.appendChild(row);
+  }
+  if(!heroes.length) box.innerHTML='<div class="hint">还没有英雄，点右上「＋ 添加英雄」选取候选。</div>';
+  box.scrollTop=keepScroll;
+  save();
+}
+function renderBoard(){
+  const board=$('board');
+  board.querySelectorAll('.node,.badge').forEach(n=>n.remove());
+  const svg=$('svg'); svg.innerHTML='';
+  const NS='http://www.w3.org/2000/svg';
+  const c=CIRCLES[curCircle];
+  const cs=getComputedStyle(document.documentElement);
+  const COL=[0,1,2,3].map(i=>cs.getPropertyValue('--c'+i).trim());
+  const WID=[1.5,3,4.5,6]; // screen-pixel line widths (non-scaling-stroke, no thickening on canvas stretch)
+  for(const e of c.edges){
+    const [a,b]=e.split('|'); if(!c.pos[a]||!c.pos[b]) continue;
+    const h1=heroById(assign[a]), h2=heroById(assign[b]);
+    const nRaw=(h1&&h2)?sharedCount(h1,h2):0, n=Math.min(nRaw,3);
+    const col=COL[n];
+    const mk=(w,op,dash)=>{
+      const ln=document.createElementNS(NS,'line');
+      ln.setAttribute('x1',c.pos[a].x); ln.setAttribute('y1',c.pos[a].y);
+      ln.setAttribute('x2',c.pos[b].x); ln.setAttribute('y2',c.pos[b].y);
+      ln.setAttribute('stroke',col); ln.setAttribute('stroke-width',w);
+      ln.setAttribute('stroke-linecap','round'); ln.setAttribute('opacity',op);
+      ln.setAttribute('vector-effect','non-scaling-stroke');
+      if(dash) ln.setAttribute('stroke-dasharray',dash);
+      svg.appendChild(ln);
+    };
+    if(n===0) mk(WID[0],0.5,'5 5');           // 0 lines: pale gold thin dashed
+    else mk(WID[n],0.95);
+    const mx=(c.pos[a].x+c.pos[b].x)/2, my=(c.pos[a].y+c.pos[b].y)/2;
+    if(nRaw>0){
+      const bd=document.createElement('div'); bd.className='badge'; bd.textContent=nRaw;
+      bd.style.left=mx+'%'; bd.style.top=my+'%'; bd.style.color=col; bd.style.borderColor=col;
+      const shared=[]; for(let i=0;i<12;i++) if(h1.tags[i]&&h2.tags[i]) shared.push(tagNames[i]);
+      bd.title='共享阵营：'+shared.join('、')+'（'+nRaw+' 条契约）';
+      board.appendChild(bd);
+    }
+  }
+  for(const s of c.slots){
+    const d=document.createElement('div');
+    d.className='node'+(assign[s]?' filled':' empty')+(selSlot===s?' sel':'');
+    d.style.left=c.pos[s].x+'%'; d.style.top=c.pos[s].y+'%';
+    const h=heroById(assign[s]);
+    const av=h?avaSrc(h.name):'';
+    if(av) d.classList.add('hasAva');
+    const badge=document.createElement('div'); badge.className='nodeBadge';
+    badge.innerHTML=unitIcon(slotUnit[s],28);
+    badge.title=`${s} · 要求${UNITS[slotUnit[s]].n}`;
+    d.appendChild(badge);
+    const circle=document.createElement('div'); circle.className='avaCircle';
+    if(av) circle.style.backgroundImage=`url('${av}')`;
+    if(h){
+      const sub=document.createElement('div'); sub.className='nodeSub';
+      sub.innerHTML=`<div class="st">${'★'.repeat(h.stars)||'0★'}</div><div class="tags">${h.tags.map((t,i)=>t?icon(i,28):'').join('')}</div>`;
+      d.append(circle,sub);
+      d.dataset.tip=`<div class="hint">${s} · 要求${UNITS[slotUnit[s]].n}</div>`+heroTipHTML(h);
+    } else {
+      circle.innerHTML=`<div class="slotId">${s}</div><div class="st emptyHint">空</div>`;
+      d.append(circle);
+      d.dataset.tip=`${s}（要求兵种：${UNITS[slotUnit[s]].n}）`;
+    }
+    d.addEventListener('click',ev=>{
+      ev.stopPropagation();
+      selSlot=s; renderAll();
+    });
+    board.appendChild(d);
+  }
+}
+function renderScore(){
+  const sc=scoreAll(assign);
+  const names=['综合之契','制木之契','铸铁之契','采石之契'];
+  let html='';
+  CIRCLES.forEach((c,i)=>{
+    html+=`<div><span class="hint">${c.short}阵（${names[i]}）</span><br><span class="big">+${sc.per[i].bonus.toFixed(1)}%</span> <span class="hint">${sc.per[i].lines}条·${sc.per[i].stars}★</span></div>`;
+  });
+  html+=`<div><span class="hint">${lex()?'目标：优先综合之契，其余之和次之':'目标：3×综合+木+铁+石 总产量'}</span><br><span class="big">三坊加成合计 +${sc.total3.toFixed(1)}%</span> <span class="hint">（综合阵收益同时计入木/铁/石）</span></div>`;
+  $('scoreBar').innerHTML=html;
+}
+function renderPicker(){
+  const box=$('picker'); box.innerHTML='';
+  const pc=$('pickerCard'); if(pc) pc.style.borderColor=selSlot?'var(--cyan)':'';
+  if(!selSlot){ box.innerHTML='<div class="hint">点击法阵中的格子选中，然后点候选英雄放置/更换。</div>'; return; }
+  const used=new Set(Object.values(assign).filter(x=>x));
+  const head=document.createElement('div'); head.className='row';
+  const cname=CIRCLES[SLOT_CIRCLE[selSlot]].name;
+  head.innerHTML=`<span class="hint">当前选中：<b>${selSlot}</b>（${cname}）要求兵种：</span>`;
+  const sel=document.createElement('select');
+  UNITS.forEach((u,i)=>{const o=document.createElement('option');o.value=i;o.textContent=u.n;sel.appendChild(o);});
+  sel.value=slotUnit[selSlot];
+  sel.onchange=()=>{pushUndo(); slotUnit[selSlot]=+sel.value; renderAll();};
+  head.appendChild(sel);
+  const rm=document.createElement('button'); rm.style.padding='2px 8px'; rm.textContent='✕ 移除该格英雄';
+  rm.onclick=()=>{pushUndo(); const s=selSlot; assign[selSlot]=null; renderAll(); renderHeroes(); pulseSlot(s);};
+  head.appendChild(rm);
+  box.appendChild(head);
+  const baseSc=scoreAll(assign);
+  const cands=eligibleFor(selSlot).map(h=>{
+    const dis=used.has(h.id)&&assign[selSlot]!==h.id;
+    const here=assign[selSlot]===h.id;
+    let dGoal=0,d3=0;
+    if(!dis&&!here){ const sc=scoreAll({...assign,[selSlot]:h.id}); dGoal=sc.goal-baseSc.goal; d3=sc.total3-baseSc.total3; }
+    return {h,dis,here,dGoal,d3};
+  }).sort((a,b)=>(a.dis?1:0)-(b.dis?1:0)||b.dGoal-a.dGoal||b.d3-a.d3);
+  if(!cands.length){ box.appendChild(Object.assign(document.createElement('div'),{className:'hint',textContent:`英雄池里还没有已勾选「${UNITS[slotUnit[selSlot]].n}」兵种的英雄（或都已被占用）。`})); return; }
+  for(const {h,dis,here,d3} of cands){
+    const c=document.createElement('span');
+    c.className='chip'+(dis?' dis':'');
+    c.dataset.tip=heroTipHTML(h)+(dis?`<div>已占用：${escAttr(placedIn(h.id))}</div>`:'');
+    const delta=(!dis&&!here)?` <b style="color:${d3>=0?'var(--good)':'var(--red)'}" title="放上后三坊加成合计的变化；排序按当前目标（综合优先/总产量）的收益">Δ${d3>=0?'+':''}${d3.toFixed(1)}%</b>`:'';
+    c.innerHTML=`<b>${h.name}</b> ${'★'.repeat(h.stars)} <span style="display:inline-flex;gap:2px;align-items:center">${h.tags.map((t,i)=>t?icon(i,13):'').join('')}</span>${delta} ${here?'<b style="color:var(--good)">·已放置</b>':''}${dis?'<i>（已占用·'+placedIn(h.id)+'）</i>':''}`;
+    const cav=avaImg(h.name,18,'chipAva'); if(cav) c.prepend(cav);
+    if(!dis) c.onclick=()=>{pushUndo(); assign[selSlot]=h.id; renderAll(); renderHeroes(); pulseSlot(selSlot);};
+    box.appendChild(c);
+  }
+}
+function placedIn(id){ for(const s of SLOT_IDS) if(assign[s]===id) return s+'阵'+CIRCLES[SLOT_CIRCLE[s]].short; return ''; }
+function renderResult(res, base){
+  const box=$('result'), body=$('resultBody');
+  if(!res){ box.style.display='none'; return; }
+  box.style.display='block';
+  const scNew=scoreAll(res.assign), scOld=scoreAll(assign);
+  let html='<div class="row" style="margin-bottom:6px">';
+  CIRCLES.forEach(c=>{
+    html+=`<span>${c.short}阵：${scOld.per[c.id].bonus.toFixed(1)}% → <b class="big">${scNew.per[c.id].bonus.toFixed(1)}%</b>　</span>`;
+  });
+  html+=`</div><div class="hint" style="margin-bottom:6px">${lex()?'综合之契优先规则下的最优（其余三阵之和在其之后最大）':'总产量最优'}；三坊加成合计 ${scOld.total3.toFixed(1)}% → ${scNew.total3.toFixed(1)}%</div>`;
+  html+='<table><tr><th>法阵</th><th>格</th><th>兵种</th><th>英雄</th><th>星级</th></tr>';
+  for(const s of SLOT_IDS){ const h=heroById(res.assign[s]); html+=`<tr><td>${CIRCLES[SLOT_CIRCLE[s]].short}</td><td>${s}</td><td title="${UNITS[slotUnit[s]].n}">${unitIcon(slotUnit[s],16)}</td><td${h?` data-tip="${escAttr(heroTipHTML(h))}"`:''}>${h&&avaSrc(h.name)?`<img class="tdAva" src="${avaSrc(h.name)}" onerror="this.remove()">`:''}${h?h.name:'—'}</td><td style="white-space:nowrap">${h?Array.from({length:6},(_,i)=>starIcon(i<h.stars)).join(''):''}</td></tr>`; }
+  html+='</table>';
+  body.innerHTML=html;
+  body._res=res;
+}
+function renderAll(){ renderTabs(); renderBoard(); renderPicker(); renderScore(); save(); }
+
+/* ================= themes ================= */
+const THEMES=[
+  {id:'gold',n:'暗金（默认）',sw:'#d9b45b'},
+  {id:'light',n:'浅色',sw:'#f2ede3'},
+  {id:'blue',n:'深蓝',sw:'#3f6ea5'},
+  {id:'auto',n:'跟随系统',sw:'linear-gradient(90deg,#f2ede3 50%,#26231e 50%)'},
+];
+let themeId='gold';
+try{ themeId=localStorage.getItem('tlc-theme')||'gold'; }catch(e){}
+if(!['gold','light','blue','auto'].includes(themeId)){ themeId='gold'; try{ localStorage.setItem('tlc-theme','gold'); }catch(e){} } // removed legacy themes fall back to default
+const themeMQ=window.matchMedia('(prefers-color-scheme: light)');
+function applyTheme(){
+  const resolved=themeId==='auto'?(themeMQ.matches?'light':'gold'):themeId;
+  document.documentElement.dataset.theme=resolved;
+  renderThemeRow();
+  renderBoard(); // re-read semantic line colors from theme variables
+}
+function renderThemeRow(){
+  const box=$('themeRow'); box.innerHTML='<span class="hint">主题</span>';
+  THEMES.forEach(t=>{
+    const b=document.createElement('button'); b.className='swatch'+(t.id===themeId?' on':'');
+    b.style.background=t.sw; b.title=t.n;
+    b.onclick=()=>{ themeId=t.id; try{localStorage.setItem('tlc-theme',t.id);}catch(e){} applyTheme(); };
+    box.appendChild(b);
+  });
+}
+themeMQ.addEventListener('change',()=>{ if(themeId==='auto') applyTheme(); });
+
+/* ================= undo ================= */
+function pushUndo(){ undoStack.push(JSON.stringify({heroes,assign,slotUnit,heroSeq})); if(undoStack.length>50) undoStack.shift(); }
+function undo(){
+  const s=undoStack.pop();
+  const el=$('saveStatus');
+  if(!s){ if(el) el.textContent='↩ 没有可撤销的操作'; return; }
+  const d=JSON.parse(s); heroes=d.heroes; assign=d.assign; slotUnit=d.slotUnit; heroSeq=d.heroSeq; selSlot=null;
+  renderHeroes(); renderAll();
+  if(el) el.textContent='↩ 已撤销 '+new Date().toLocaleTimeString();
+}
+document.addEventListener('keydown',e=>{
+  if((e.ctrlKey||e.metaKey)&&!e.shiftKey&&e.key.toLowerCase()==='z'){
+    const t=e.target; if(t&&/^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName)) return;
+    e.preventDefault(); undo();
+  }
+});
+
+/* ================= archive import ================= */
+let archData=null; const archCampsSel=new Set(), archUnitsSel=new Set(), archStars={}, archSel=new Set();
+const archTags=camps=>{const t=Array(12).fill(false);(camps||'').split(',').forEach(c=>{const i=campIdx(c);if(i>=0)t[i]=true;});return t;};
+const archUnits=troops=>{const u=Array(UNITS.length).fill(false);(troops||[]).forEach(t=>{const i=unitIdx(t);if(i>=0)u[i]=true;});return u;};
+function archLoad(){ if(archData) return Promise.resolve(archData); return fetch('shaiyou_archive.json').then(r=>{if(!r.ok)throw new Error(r.status);return r.json();}).then(j=>{archData=j;return j;}); }
+function openArchDlg(src){
+  showMask('archMask',src);
+  archLoad().then(renderArch).catch(()=>{ $('archGrid').innerHTML=''; $('archMsg').textContent='英雄数据文件缺失（仅本地服务器模式可用，分享版不带）。'; });
+}
+function updArchSel(){ $('archAddSel').innerHTML=SVG.plus+' 添加勾选 ('+archSel.size+')'; }
+function archDropped(h){ return (h.troops||[]).filter(t=>!UNITS.some(u=>u.n===(UNIT_ALIAS[t]||t))); }
+function addArchHero(h,stars){
+  if(heroes.some(x=>x.name===h.name)) return false;
+  const unit=archUnits(h.troops);
+  if(!unit.some(Boolean)) return false; // dragon/assassin/navy only: no circle requires them, import blocked
+  pushUndo();
+  heroes.push({id:heroSeq++,name:h.name,stars,tags:archTags(h.camps),unit,dropped:archDropped(h),seq:h.sort_order,jobs:archUnits(h.troops).map((v,i)=>v?i:-1).filter(i=>i>=0)});
+  return true;
+}
+function renderArch(){
+  if(!archData) return;
+  $('archCount').textContent=`共 ${archData.heroes.length} 英雄`;
+  const cb=$('archCamps'); cb.innerHTML='';
+  TAG_NAMES.forEach((n,i)=>{
+    const b=document.createElement('span'); b.className='fbtn '+(archCampsSel.has(i)?'on':'off');
+    b.innerHTML=icon(i,14)+'<span>'+n+'</span>';
+    b.onclick=()=>{ archCampsSel.has(i)?archCampsSel.delete(i):archCampsSel.add(i); renderArch(); };
+    cb.appendChild(b);
+  });
+  const ub=$('archUnits'); ub.innerHTML='';
+  UNITS.forEach((u,i)=>{
+    const b=document.createElement('span'); b.className='fbtn '+(archUnitsSel.has(i)?'on':'off');
+    b.innerHTML=unitIcon(i,14)+'<span>'+u.n+'</span>';
+    b.onclick=()=>{ archUnitsSel.has(i)?archUnitsSel.delete(i):archUnitsSel.add(i); renderArch(); };
+    ub.appendChild(b);
+  });
+  const q=$('archSearch').value.trim().toLowerCase(), hideIn=$('archHideIn').checked;
+  const list=archData.heroes.filter(h=>{
+    if(hideIn&&heroes.some(x=>x.name===h.name)) return false;
+    if(q&&!(h.name.toLowerCase().includes(q)||(h.nickname||'').toLowerCase().includes(q))) return false;
+    if(archCampsSel.size){ const t=archTags(h.camps); if(![...archCampsSel].some(i=>t[i])) return false; }
+    if(archUnitsSel.size){ const u=archUnits(h.troops); if(![...archUnitsSel].some(i=>u[i])) return false; }
+    return true;
+  });
+  $('archShown').textContent=`显示 ${list.length}`;
+  const grid=$('archGrid'); const keepScroll=grid.scrollTop; grid.innerHTML='';
+  for(const h of list){
+    const inpool=heroes.some(x=>x.name===h.name);
+    const cur=()=>archStars[h.pkey]!=null?archStars[h.pkey]:3;
+    const card=document.createElement('div'); card.className='archCard'+(inpool?' inpool':'');
+    const sel=document.createElement('input'); sel.type='checkbox'; sel.className='archSel'; sel.checked=archSel.has(h.pkey); sel.disabled=inpool;
+    sel.onchange=()=>{ sel.checked?archSel.add(h.pkey):archSel.delete(h.pkey); updArchSel(); };
+    const ava=document.createElement('img'); ava.className='archAva'; ava.loading='lazy'; ava.alt=h.name;
+    const local=avaSrc(h.name);
+    ava.src=local||h.icon;
+    ava.onerror=()=>{ if(local&&ava.src!==h.icon){ ava.src=h.icon; } else { const ini=document.createElement('div'); ini.className='archAva ini'; ini.textContent=h.name[0]; ava.replaceWith(ini); } };
+    const info=document.createElement('div'); info.className='archInfo';
+    const tags=archTags(h.camps), units=archUnits(h.troops);
+    const dropped=archDropped(h), nouse=!units.some(Boolean);
+    if(nouse) card.classList.add('nouse');
+    sel.disabled=inpool||nouse;
+    info.innerHTML=`<div class="archName" title="${escAttr(h.name)}">${escAttr(h.name)} <span class="hint">${escAttr(h.rarity||'')}</span></div><div class="archMeta">${tags.map((t,i)=>t?icon(i,12):'').join('')}<span style="margin-left:4px">${units.map((t,i)=>t?unitIcon(i,12):'').join('')}</span>${dropped.map(t=>`<span class="dropTag" title="${escAttr(t)}：不在计算器兵种表，四阵均无此要求">${escAttr(t)}</span>`).join('')}</div>`;
+    const st=document.createElement('div'); st.className='archStars';
+    st.appendChild(starPick(cur(), v=>{ archStars[h.pkey]=v; renderArch(); }));
+    const add=document.createElement('button'); add.className='mini'; add.innerHTML=inpool?'已在池':(nouse?'无可用兵种':SVG.plus+' 添加'); add.disabled=inpool||nouse;
+    add.onclick=()=>{ if(addArchHero(h,cur())){ renderHeroes(); renderAll(); renderArch(); const el=$('saveStatus'); if(el) el.textContent='✔ 已添加 '+h.name+' '+new Date().toLocaleTimeString(); } };
+    card.append(sel,ava,info,st,add);
+    grid.appendChild(card);
+  }
+  updArchSel();
+  grid.scrollTop=keepScroll;
+}
+$('archClose').onclick=()=>hideMask('archMask');
+$('archMask').onclick=e=>{ if(e.target===$('archMask')) hideMask('archMask'); };
+$('archSearch').oninput=()=>renderArch();
+$('archHideIn').onchange=()=>renderArch();
+$('archFilterClear').onclick=()=>{ archCampsSel.clear(); archUnitsSel.clear(); $('archSearch').value=''; renderArch(); };
+$('archAddSel').onclick=()=>{
+  let n=0;
+  for(const pk of [...archSel]){ const h=archData.heroes.find(x=>x.pkey===pk); if(h&&addArchHero(h,archStars[pk]!=null?archStars[pk]:3)) n++; }
+  archSel.clear();
+  renderHeroes(); renderAll(); renderArch();
+  const el=$('saveStatus'); if(el) el.textContent='✔ 批量添加 '+n+' 英雄 '+new Date().toLocaleTimeString();
+};
+
+/* ================= micro-interactions ================= */
+const tipEl=document.createElement('div'); tipEl.id='tip'; document.body.appendChild(tipEl);
+function moveTip(e){
+  const r=tipEl.getBoundingClientRect();
+  let x=e.clientX+14, y=e.clientY+16;
+  if(x+r.width>document.documentElement.clientWidth-8) x=e.clientX-r.width-14;
+  if(y+r.height>document.documentElement.clientHeight-8) y=e.clientY-r.height-12;
+  tipEl.style.left=Math.max(8,x)+'px'; tipEl.style.top=Math.max(8,y)+'px';
+}
+document.addEventListener('pointerover',e=>{
+  const t=e.target.closest('[data-tip]');
+  if(t){ tipEl.innerHTML=t.dataset.tip; tipEl.style.display='block'; moveTip(e); }
+  else tipEl.style.display='none';
+});
+document.addEventListener('pointermove',e=>{ if(tipEl.style.display==='block') moveTip(e); });
+document.addEventListener('pointerout',e=>{ if(!e.relatedTarget||!e.relatedTarget.closest||!e.relatedTarget.closest('[data-tip]')) tipEl.style.display='none'; });
+document.addEventListener('click',()=>{ tipEl.style.display='none'; },true);
+window.addEventListener('scroll',()=>{ tipEl.style.display='none'; },true);
+function pulseSlot(s){
+  const n=[...document.querySelectorAll('#board .node')].find(n=>n.querySelector('.slotId').textContent.startsWith(s+' '));
+  if(n){ n.classList.add('pulse'); n.addEventListener('animationend',()=>n.classList.remove('pulse'),{once:true}); }
+}
+
+/* ================= events ================= */
+function showMask(id,src){
+  const m=$(id); m.style.display='flex'; m.classList.remove('out','in');
+  const dlg=m.firstElementChild;
+  const dr=dlg.getBoundingClientRect();
+  let ox=0, oy=0;
+  if(src){ const sr=src.getBoundingClientRect(); ox=sr.left+sr.width/2-(dr.left+dr.width/2); oy=sr.top+sr.height/2-(dr.top+dr.height/2); }
+  dlg.style.setProperty('--gx',ox+'px'); dlg.style.setProperty('--gy',oy+'px');
+  void m.offsetWidth; // restart animation
+  m.classList.add('in');
+}
+function hideMask(id){
+  const m=$(id); if(m.style.display!=='flex') return;
+  m.classList.remove('in'); m.classList.add('out');
+  let timer=null;
+  const finish=()=>{ if(timer) clearTimeout(timer); m.style.display='none'; m.classList.remove('out'); m.removeEventListener('animationend',done); };
+  const done=e=>{ if(e.target!==m) return; finish(); };
+  m.addEventListener('animationend',done);
+  // fallback: background tabs freeze animations so animationend never fires; force-close on timeout
+  timer=setTimeout(finish,260);
+}
+$('btnAddHero').onclick=e=>openArchDlg(e.currentTarget);
+$('btnAddHero').innerHTML=SVG.plus+' 添加英雄';
+$('poolClose').innerHTML=SVG.x+' 关闭';
+$('archClose').innerHTML=SVG.x+' 关闭';
+$('archUpdate').innerHTML=SVG.refresh+' 更新';
+$('archUpdate').onclick=async()=>{
+  const b=$('archUpdate'); b.disabled=true; b.textContent='更新中…';
+  try{
+    const r=await fetch(API.replace('/api/data','/api/update-archive'),{method:'POST'});
+    const j=await r.json(); if(!j.ok) throw new Error(j.error||('HTTP '+r.status));
+    archData=null; await archLoad(); renderArch();
+    $('archMsg').textContent='已更新：共 '+j.total+(j.added.length?'，新增 '+j.added.length+'：'+j.added.join('、'):'')+(j.removed.length?'，移除 '+j.removed.length+'：'+j.removed.join('、'):'');
+  }catch(e){ $('archMsg').textContent='更新失败：'+e.message+'（需本地服务器模式与有效凭证）'; }
+  b.disabled=false; b.innerHTML=SVG.refresh+' 更新';
+};
+$('poolLegend').innerHTML=SVG.sword+' 已上阵';
+$('btnPool').onclick=()=>{ showMask('poolMask',$('btnPool')); renderHeroes(); };
+$('poolClose').onclick=()=>hideMask('poolMask');
+$('poolMask').onclick=e=>{ if(e.target===$('poolMask')) hideMask('poolMask'); };
+document.addEventListener('keydown',e=>{ if(e.key==='Escape'){ if($('archMask').style.display==='flex') hideMask('archMask'); else if($('poolMask').style.display==='flex') hideMask('poolMask'); } });
+$('btnOptimize').onclick=()=>{
+  const b=$('btnOptimize'), old=b.textContent;
+  b.disabled=true; b.textContent='⏳ 计算中…';
+  setTimeout(()=>{ try{ renderResult(optimize(), scoreAll(assign).goal); } finally { b.disabled=false; b.textContent=old; } },30);
+};
+$('btnApply').onclick=()=>{ const res=$('resultBody')._res; if(res){ pushUndo(); const old={...assign}; assign={...res.assign}; selSlot=null; $('result').style.display='none'; renderAll(); renderHeroes(); for(const s of SLOT_IDS) if(old[s]!==res.assign[s]) pulseSlot(s); } };
+$('btnBack').onclick=()=>{ $('result').style.display='none'; };
+$('btnClear').onclick=()=>{ pushUndo(); SLOT_IDS.forEach(s=>assign[s]=null); selSlot=null; renderAll(); renderHeroes(); };
+$('lexMode').onchange=()=>renderAll();
+$('searchName').oninput=e=>{ searchQ=e.target.value.trim().toLowerCase(); renderHeroes(); };
+$('btnUndo').onclick=undo;
+$('btnFilterClear').onclick=()=>{ filterTags.clear(); filterUnits.clear(); renderFilterChips(); renderHeroes(); };
+
+/* ================= persistence (localStorage) ================= */
+const LS_KEY='tlc-save-v1';
+let serverMode=false, saveTimer=null; // server mode: live read/write data/heroes_data.json, shared across browsers
+function save(){
+  const payload=JSON.stringify({
+    fmtVer:2, savedAt:Date.now(), heroes, heroSeq, assign, slotUnit, tagNames,
+  });
+  lastSavedAt=JSON.parse(payload).savedAt;
+  // synchronous local backup (no debounce): fallback source during server disconnect/restart races
+  let localOK=true;
+  try{ localStorage.setItem(LS_KEY,payload); }catch(e){ localOK=false; }
+  if(serverMode){
+    pendingPayload=payload;
+    clearTimeout(saveTimer);
+    saveTimer=setTimeout(flushSave,250);
+    return;
+  }
+  const el=$('saveStatus');
+  if(el) el.textContent=localOK?'':'⚠ 自动存档失败（浏览器禁用了本地存储）';
+}
+let pendingPayload=null, retryTimer=null, lastSavedAt=0, probeTimer=null;
+const API=(location.protocol==='http:'||location.protocol==='https:')?'/api/data':'http://localhost:8642/api/data';
+function flushSave(){
+  if(!serverMode||!pendingPayload) return;
+  const body=pendingPayload;
+  fetch(API,{method:'POST',headers:{'Content-Type':'application/json'},body})
+    .then(r=>{ if(!r.ok) throw new Error(r.status); pendingPayload=null; clearTimeout(retryTimer);
+      const el=$('saveStatus'); if(el&&/^(⚠|✔ 已实时写入|🌐)/.test(el.textContent)) el.textContent=''; })
+    .catch(()=>{ const el=$('saveStatus'); if(el) el.textContent='⚠ 服务器断开：改动已存本地备份，自动重试中…';
+      clearTimeout(retryTimer); retryTimer=setTimeout(flushSave,3000); });
+}
+function startProbe(){
+  if(probeTimer) return;
+  probeTimer=setInterval(async()=>{
+    try{
+      const r=await fetch(API,{cache:'no-store'}); if(!r.ok) return;
+      const d=await r.json();
+      clearInterval(probeTimer); probeTimer=null; serverMode=true;
+      if(d&&(d.savedAt||0)>lastSavedAt){ applySave(d); lastSavedAt=d.savedAt||0; renderHeroes(); renderAll();
+        const el=$('saveStatus'); if(el) el.textContent='🌐 服务器已恢复：载入服务器较新数据'; }
+      else { flushSave(); const el=$('saveStatus'); if(el) el.textContent='🌐 服务器已恢复：本地改动回写'; }
+    }catch(e){}
+  },4000);
+}
+window.addEventListener('pagehide',()=>{
+  if(serverMode&&pendingPayload){ try{ navigator.sendBeacon(API,new Blob([pendingPayload],{type:'text/plain'})); }catch(e){} }
+});
+function applySave(d){
+  if(!d||!Array.isArray(d.heroes)) return false;
+  // length-based safe migration of unit arrays (old 9 entries: idx7=assassin, idx8=flier -> new 8: idx7=flier)
+  d.heroes.forEach(h=>{ if(Array.isArray(h.unit)&&h.unit.length===9) h.unit.splice(7,1); });
+  heroes=d.heroes; heroSeq=d.heroSeq||heroes.reduce((m,h)=>Math.max(m,h.id),0)+1;
+  SLOT_IDS.forEach(s=>{ assign[s]=(d.assign&&d.assign[s]!=null&&heroes.some(h=>h.id===d.assign[s]))?d.assign[s]:null; });
+  if(d.fmtVer===2){
+    if(d.slotUnit) SLOT_IDS.forEach(s=>{ if(d.slotUnit[s]!=null&&d.slotUnit[s]<UNITS.length) slotUnit[s]=d.slotUnit[s]; });
+  } else {
+    // saves written by old pages: unit indices untrusted (cascade mis-mapping pollution); rebuild slot requirements from game defaults
+    SLOT_IDS.forEach(s=>{ slotUnit[s]=CIRCLES[SLOT_CIRCLE[s]].unitDef[s]; });
+  }
+  // self-heal: drop placements violating current slot unit requirements
+  SLOT_IDS.forEach(s=>{ const h=heroes.find(x=>x.id===assign[s]); if(h && !h.unit[slotUnit[s]]) assign[s]=null; });
+  if(Array.isArray(d.tagNames)&&d.tagNames.length===12){
+    // legacy short-name saves -> migrate to full archive names (index order unchanged)
+    tagNames=(d.tagNames.join(',')==='主角,光辉,起源,帝国,黑暗,公主,战略,流星,传说,时空,超凡,转生')?[...TAG_NAMES]:d.tagNames;
+  }
+  return true;
+}
+
+function seed(){
+  SEED_HEROES.forEach(h=>{
+    if(heroes.some(x=>x.name===h.name)) return; // no duplicate names
+    const tags=Array(12).fill(false); h.tags.forEach(t=>{const i=campIdx(t); if(i>=0)tags[i]=true;});
+    const unit=Array(UNITS.length).fill(false); h.unit.forEach(u=>{const i=unitIdx(u); if(i>=0)unit[i]=true;});
+    heroes.push({id:heroSeq++,name:h.name,stars:h.stars,tags,unit});
+  });
+}
+
+async function boot(){
+  let local=null; try{ local=JSON.parse(localStorage.getItem(LS_KEY)); }catch(e){}
+  let server=null;
+  try{ const r=await fetch(API,{cache:'no-store'}); if(r.ok) server=await r.json(); }catch(e){}
+  const sT=(server&&server.savedAt)||0, lT=(local&&local.savedAt)||0;
+  if(server||local){
+    const pick=(server&&sT>=lT)?server:local;
+    applySave(pick); lastSavedAt=(pick&&pick.savedAt)||0;
+    serverMode=!!server||location.protocol!=='file:';
+    if(pick===local&&local){ pendingPayload=JSON.stringify(local); if(serverMode) flushSave(); }
+    const el0=$('saveStatus');
+    if(el0) el0.textContent=server?(pick===local?'🌐 已恢复本地较新备份并回写服务器':'🌐 实时共享模式：数据存于 heroes_data.json，所有浏览器同源同数据'):'⚠ 服务器未连接：先用本地备份，连上后自动回写';
+  } else {
+    seed(); serverMode=location.protocol!=='file:';
+    const el0=$('saveStatus'); if(el0) el0.textContent='⚠ 无服务器且无本地备份：注入种子数据';
+  }
+  if(!server) startProbe();
+  try{ const ar=await fetch('assets/avatars/index.json',{cache:'no-store'}); if(ar.ok) AVA_INDEX=await ar.json(); }catch(e){}
+  try{ const ir=await fetch('assets/icons/index.json',{cache:'no-store'}); if(ir.ok) ICON_INDEX=await ir.json(); }catch(e){}
+  const NAME_ALIAS={'尤米尔':'尤弥尔'}; for(const k in NAME_ALIAS){ const v=NAME_ALIAS[k]; if(AVA_INDEX[v]&&!AVA_INDEX[k]) AVA_INDEX[k]=AVA_INDEX[v]; } // seq/jobs persisted in save; heroes_seq/jobs.json indexes retired
+  renderFilterChips(); renderHeroes(); applyTheme(); renderAll();
+}
+boot();
+

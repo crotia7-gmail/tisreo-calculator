@@ -1,0 +1,28 @@
+{
+  "name": "tisreo-calculator",
+  "version": "1.0.0",
+  "description": "Langrisser Mobile contract-circle placement optimizer: single-file page plus a zero-dependency local server",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node server.js --launch",
+    "serve": "node server.js",
+    "supervise": "node server.js --supervise",
+    "autostart": "node server.js --install-autostart",
+    "status": "node server.js --status",
+    "update": "node server.js --update-archive",
+    "pack": "node server.js --pack-assets",
+    "unpack": "node server.js --unpack-assets",
+    "build:exe": "node build-exe.js",
+    "lint": "node lint.js",
+    "lint:fix": "node lint.js --fix"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.0"
+  }
+}

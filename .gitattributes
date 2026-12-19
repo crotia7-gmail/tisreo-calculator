@@ -1,0 +1,12 @@
+# Normalize to LF; avoids CRLF churn on Windows checkouts
+* text=auto eol=lf
+# Binary assets: no eol conversion, no textual diff
+*.pack binary
+*.webp binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.otf binary
+*.ttf binary
+*.woff2 binary
+*.lnk binary

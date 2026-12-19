@@ -1,0 +1,17 @@
+# Personal data (save / credential / scraped catalogue): never committed, excluded from shares
+data/
+# AI collaboration notes: local only, not part of the repository
+AGENTS.md
+# Runtime log
+server.log
+# Machine-specific shortcut (embeds absolute paths, regenerable)
+calculator.lnk
+# Temporary files
+*.tmp
+# SEA build artifacts and client package (exe ~96MB, not committed)
+release/
+release.zip
+sea-prep.blob
+sea-config.json
+# dev tooling
+node_modules/

@@ -1,0 +1,263 @@
+// Tisreo Contract placement calculator - local server (zero deps, single file)
+// modes: serve (default) | --supervise watchdog | --launch entry | --install-autostart logon autostart
+//       --pack-assets build pack | --unpack-assets unpack | --update-archive refresh archive from mini-program API
+'use strict';
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const net = require('net');
+const { exec, spawn } = require('child_process');
+
+// ================= paths & constants =================
+const SEA = (() => { try { return require('node:sea').isSea(); } catch (e) { return false; } })(); // single-exe (SEA) form
+const ROOT = SEA ? path.dirname(process.execPath) : __dirname;
+const selfArgs = m => SEA ? [m] : [__filename, m]; // SEA argv has no script slot
+const DATA = path.join(ROOT, 'data'); // personal data (static 403, excluded from sharing)
+const FILE = {
+  save: path.join(DATA, 'heroes_data.json'),
+  auth: path.join(DATA, 'shaiyou_auth.json'),
+  archive: path.join(DATA, 'shaiyou_archive.json'),
+  log: path.join(ROOT, 'server.log'),
+  pack: path.join(ROOT, 'assets.pack'),
+};
+const PORT = 8642;
+const URL = 'http://localhost:' + PORT + '/';
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css', '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.ico': 'image/x-icon', '.webp': 'image/webp',
+  '.otf': 'font/otf', '.ttf': 'font/ttf', '.woff2': 'font/woff2',
+};
+const mimeOf = f => MIME[path.extname(f).toLowerCase()] || 'application/octet-stream';
+
+// ================= helpers =================
+const portBusy = () => new Promise(r => {
+  const s = net.connect(PORT, '127.0.0.1');
+  s.on('connect', () => { s.end(); r(true); });
+  s.on('error', () => r(false));
+  setTimeout(() => r(false), 1500);
+});
+const openBrowser = () => exec('start "" "' + URL + '"', () => {});
+const sendJSON = (res, obj, code = 200) => {
+  res.writeHead(code, { 'Content-Type': 'application/json;charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(obj));
+};
+const sendFile = (res, file, mime) => fs.readFile(file, (e, buf) => {
+  if (e) { res.writeHead(404); res.end('not found'); return; }
+  res.writeHead(200, { 'Content-Type': mime || mimeOf(file), 'Cache-Control': 'no-store' });
+  res.end(buf);
+});
+const atomicWrite = (file, buf) => {
+  fs.mkdirSync(path.dirname(file), { recursive: true }); // client first run has no data/ dir
+  const tmp = file + '.tmp';
+  fs.writeFileSync(tmp, buf);
+  fs.renameSync(tmp, file);
+};
+const cors = res => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+};
+
+// ================= asset pack TLP1 codec (single source of format) =================
+// layout: 'TLP1' + u32 manifestLen + manifest JSON{name:{o,len,mime}} + concatenated blobs
+const Pack = {
+  fd: null, map: null, base: 0,
+  load() {
+    if (this.fd) { fs.closeSync(this.fd); this.fd = null; this.map = null; }
+    if (!fs.existsSync(FILE.pack)) return;
+    const fd = fs.openSync(FILE.pack, 'r');
+    const head = Buffer.alloc(8);
+    fs.readSync(fd, head, 0, 8, 0);
+    if (head.toString('ascii', 0, 4) !== 'TLP1') { fs.closeSync(fd); return; }
+    const ml = head.readUInt32LE(4);
+    const mb = Buffer.alloc(ml);
+    fs.readSync(fd, mb, 0, ml, 8);
+    this.fd = fd; this.map = JSON.parse(mb.toString('utf8')); this.base = 8 + ml;
+  },
+  read(name) {
+    const e = this.map && this.map[name];
+    if (!e) return null;
+    const buf = Buffer.alloc(e.len);
+    fs.readSync(this.fd, buf, 0, e.len, this.base + e.o);
+    return buf;
+  },
+  serve(name, res) {
+    const e = this.map && this.map[name];
+    if (!e) { res.writeHead(404); res.end('not found'); return; }
+    res.writeHead(200, { 'Content-Type': e.mime, 'Cache-Control': 'no-store' });
+    res.end(this.read(name));
+  },
+  entries() { // existing pack as base + assets/ dir overrides (incremental merge)
+    const out = new Map();
+    this.load();
+    if (this.map) for (const name of Object.keys(this.map)) out.set(name, this.read(name));
+    const dir = path.join(ROOT, 'assets');
+    const walk = rel => {
+      for (const f of fs.readdirSync(path.join(dir, rel))) {
+        const r = rel ? rel + '/' + f : f;
+        const q = path.join(dir, r);
+        if (fs.statSync(q).isDirectory()) { walk(r); continue; }
+        if (!f.endsWith('.pack')) out.set(r, fs.readFileSync(q));
+      }
+    };
+    if (fs.existsSync(dir)) walk('');
+    return out;
+  },
+  build(entries) {
+    const map = {}; const blobs = []; let off = 0;
+    for (const [name, buf] of entries) {
+      map[name] = { o: off, len: buf.length, mime: mimeOf(name) };
+      blobs.push(buf); off += buf.length;
+    }
+    const manifest = Buffer.from(JSON.stringify(map), 'utf8');
+    const head = Buffer.alloc(8);
+    head.write('TLP1', 0, 'ascii'); head.writeUInt32LE(manifest.length, 4);
+    if (this.fd) { fs.closeSync(this.fd); this.fd = null; this.map = null; } // release handle before rename (Windows)
+    atomicWrite(FILE.pack, Buffer.concat([head, manifest, ...blobs]));
+    this.load();
+    return Object.keys(map).length;
+  },
+};
+
+// ================= hero archive update (WeChat mini-program API) =================
+async function updateArchive() {
+  const key = JSON.parse(fs.readFileSync(FILE.auth, 'utf8')).access_key;
+  const base = 'https://mp-api.app.workbuddy.host/.cloud/database/rest/heroes';
+  const all = [];
+  for (let off = 0; ; off += 500) {
+    const r = await fetch(base + '?limit=500&offset=' + off + '&order=sort_order', { headers: { 'x-wb-webapp-access-key': key } });
+    if (!r.ok) throw new Error('API ' + r.status);
+    const page = await r.json();
+    all.push(...page);
+    if (page.length < 500) break;
+    await new Promise(rs => setTimeout(rs, 300));
+  }
+  const slim = { heroes: all.map(x => ({ pkey: x.pkey, name: x.name, nickname: x.nickname, rarity: x.rarity, camps: x.camps, troops: x.troops, sort_order: x.sort_order, icon: x.icon })) };
+  const oldNames = fs.existsSync(FILE.archive) ? JSON.parse(fs.readFileSync(FILE.archive, 'utf8')).heroes.map(h => h.name) : [];
+  const newNames = slim.heroes.map(h => h.name);
+  atomicWrite(FILE.archive, JSON.stringify(slim)); // personal file has no long-lived handle; atomic replace safe while running
+  return {
+    total: slim.heroes.length,
+    added: newNames.filter(n => !oldNames.includes(n)),
+    removed: oldNames.filter(n => !newNames.includes(n)),
+  };
+}
+
+// ================= lifecycle =================
+function supervise() {
+  if (fs.existsSync(FILE.log) && fs.statSync(FILE.log).size > 1048576) fs.truncateSync(FILE.log, 0); // log cap 1MB
+  const fd = fs.openSync(FILE.log, 'a'); // spawn stdio accepts only fd/pipe
+  const loop = async () => {
+    if (await portBusy()) { setTimeout(loop, 10000); return; } // another instance serving -> idle patrol
+    const child = spawn(process.execPath, selfArgs('--serve'), { stdio: ['ignore', fd, fd], windowsHide: true });
+    child.on('exit', () => setTimeout(loop, 3000)); // crash -> respawn in 3s
+  };
+  loop();
+}
+function launch() {
+  portBusy().then(busy => {
+    if (busy) { openBrowser(); return; } // already running -> open browser only
+    const fd = fs.openSync(FILE.log, 'a');
+    const child = spawn(process.execPath, selfArgs('--supervise'), { detached: true, stdio: ['ignore', fd, fd], windowsHide: true });
+    child.unref(); // serve opens browser on listen -> single tab
+  });
+}
+function installAutostart() {
+  const dst = path.join(process.env.APPDATA, 'Microsoft\\Windows\\Start Menu\\Programs\\Startup', 'TLC_Server_Watchdog.vbs');
+  const run = SEA
+    ? 'sh.Run """' + path.join(ROOT, 'tisreo.exe') + '"" --supervise", 0, False'
+    : 'sh.Run "cmd /c node ""' + path.join(ROOT, 'server.js') + '"" --supervise", 0, False';
+  const vbs = "' Auto-start TLC calculator server (generated by --install-autostart; do not edit).\r\n"
+    + 'Set sh = CreateObject("WScript.Shell")\r\n' + run + '\r\n';
+  fs.writeFileSync(dst, vbs, 'ascii');
+  console.log('autostart installed: ' + dst);
+}
+function packAssets() {
+  console.log('packed ' + Pack.build(Pack.entries()) + ' entries -> assets.pack');
+}
+function unpackAssets() {
+  Pack.load();
+  if (!Pack.map) { console.log('no assets.pack found'); return; }
+  const n = Object.keys(Pack.map).length;
+  for (const name of Object.keys(Pack.map)) {
+    const dst = name.includes('/') ? path.join(ROOT, 'assets', name) : path.join(DATA, name); // bare names go back to data/
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    fs.writeFileSync(dst, Pack.read(name));
+  }
+  fs.closeSync(Pack.fd); Pack.fd = null; Pack.map = null;
+  fs.unlinkSync(FILE.pack);
+  console.log('unpacked ' + n + ' entries, pack removed');
+}
+
+function status() {
+  portBusy().then(busy => {
+    Pack.load();
+    const save = fs.existsSync(FILE.save) ? JSON.parse(fs.readFileSync(FILE.save, 'utf8')) : null;
+    const arch = fs.existsSync(FILE.archive) ? JSON.parse(fs.readFileSync(FILE.archive, 'utf8')) : null;
+    const vbs = path.join(process.env.APPDATA, 'Microsoft\\Windows\\Start Menu\\Programs\\Startup', 'TLC_Server_Watchdog.vbs');
+    console.log(JSON.stringify({
+      server: busy ? 'listening :8642' : 'down',
+      autostart: fs.existsSync(vbs),
+      packEntries: Pack.map ? Object.keys(Pack.map).length : 0,
+      archiveHeroes: arch ? arch.heroes.length : 0,
+      saveHeroes: save && save.heroes ? save.heroes.length : 0,
+      placed: save && save.assign ? Object.values(save.assign).filter(v => v != null).length : 0,
+    }, null, 1));
+  });
+}
+
+// ================= HTTP server =================
+function serve() {
+  Pack.load();
+  http.createServer((req, res) => {
+    const u = decodeURIComponent(req.url.split('?')[0]);
+    if (u.startsWith('/api/')) {
+      cors(res);
+      if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
+      if (u === '/api/data') {
+        if (req.method === 'GET') { sendJSON(res, fs.existsSync(FILE.save) ? JSON.parse(fs.readFileSync(FILE.save, 'utf8')) : null); return; }
+        if (req.method === 'POST') {
+          let body = '';
+          req.on('data', c => { body += c; if (body.length > 2e7) req.destroy(); });
+          req.on('end', () => {
+            try { JSON.parse(body); atomicWrite(FILE.save, body); sendJSON(res, { ok: true }); }
+            catch (e) { sendJSON(res, { ok: false }, 400); }
+          });
+          return;
+        }
+        res.writeHead(405); res.end(); return;
+      }
+      if (u === '/api/update-archive') {
+        if (req.method !== 'POST') { res.writeHead(405); res.end(); return; }
+        updateArchive().then(r => sendJSON(res, Object.assign({ ok: true }, r)))
+          .catch(e => sendJSON(res, { ok: false, error: String(e.message || e) }, 502));
+        return;
+      }
+      res.writeHead(404); res.end(); return;
+    }
+    if (u.startsWith('/data/')) { res.writeHead(403); res.end(); return; } // personal data forbidden
+    if (u === '/shaiyou_archive.json') { sendFile(res, FILE.archive); return; } // explicit archive route
+    if (Pack.map && u.startsWith('/assets/')) { Pack.serve(u.slice(8), res); return; } // virtual prefix served from pack
+    const file = path.normalize(path.join(ROOT, u === '/' ? '/index.html' : u));
+    if (!file.startsWith(ROOT)) { res.writeHead(403); res.end(); return; }
+    sendFile(res, file);
+  }).listen(PORT, '127.0.0.1', () => {
+    console.log('Tisreo calculator serving: ' + URL + '  (save: data/heroes_data.json, Ctrl+C to stop)');
+    openBrowser();
+  });
+}
+
+// ================= mode dispatch =================
+// SEA argv=[exe, ...userArgs]; node argv=[node, script, ...userArgs]
+const mode = process.argv[2] || (SEA && (process.argv[1] || '').startsWith('--') ? process.argv[1] : undefined);
+if (mode === '--supervise') supervise();
+else if (mode === '--launch') launch();
+else if (mode === '--install-autostart') installAutostart();
+else if (mode === '--pack-assets') packAssets();
+else if (mode === '--unpack-assets') unpackAssets();
+else if (mode === '--update-archive') updateArchive().then(r => console.log(JSON.stringify(r))).catch(e => { console.error(e.message); process.exit(1); });
+else if (mode === '--status') status();
+else if (mode === '--serve') serve();
+else if (SEA) launch(); // exe double-click = launch entry (no lingering console)
+else serve();
