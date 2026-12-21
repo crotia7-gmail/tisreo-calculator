@@ -66,73 +66,82 @@ function scoreAll(a){
 
 /* ================= optimizer (multi-start hill climb, cross-circle exclusivity) ================= */
 function eligibleFor(slot){ return heroes.filter(h=>h.unit[slotUnit[slot]]); }
-function randomFill(){
-  const a={}, used=new Set();
-  for(const s of [...SLOT_IDS].sort(()=>Math.random()-0.5)){
+function randomFill(slots,locked){
+  const a={...locked}, used=new Set(Object.values(locked));
+  for(const s of [...slots].sort(()=>Math.random()-0.5)){
     const c=eligibleFor(s).filter(h=>!used.has(h.id));
     if(c.length){ const h=c[Math.floor(Math.random()*c.length)]; a[s]=h.id; used.add(h.id); } else a[s]=null;
   }
   return a;
 }
-function hillClimb(a0){
-  let a={...a0}, cur=scoreAll(a).goal, improved=true;
+function hillClimb(a0,slots,score){
+  let a={...a0}, cur=score(a), improved=true;
   while(improved){
     improved=false; let bestDelta=0, best=null;
-    const filled=SLOT_IDS.filter(s=>a[s]!=null);
+    const filled=slots.filter(s=>a[s]!=null);
     for(let i=0;i<filled.length;i++) for(let j=i+1;j<filled.length;j++){
       const s1=filled[i], s2=filled[j];
       const h1=heroById(a[s1]), h2=heroById(a[s2]);
       if(!h1.unit[slotUnit[s2]]||!h2.unit[slotUnit[s1]]) continue;
       const t={...a}; t[s1]=h2.id; t[s2]=h1.id;
-      const d=scoreAll(t).goal-cur;
+      const d=score(t)-cur;
       if(d>bestDelta+1e-9){bestDelta=d;best=t;}
     }
     const used=new Set(Object.values(a).filter(x=>x));
-    for(const s of SLOT_IDS){
+    for(const s of slots){
       for(const h of eligibleFor(s).filter(h=>!used.has(h.id))){
         const t={...a}; t[s]=h.id;
-        const d=scoreAll(t).goal-cur;
+        const d=score(t)-cur;
         if(d>bestDelta+1e-9){bestDelta=d;best=t;}
       }
-      if(a[s]!=null){ const t={...a}; t[s]=null; const d=scoreAll(t).goal-cur; if(d>bestDelta+1e-9){bestDelta=d;best=t;} }
+      if(a[s]!=null){ const t={...a}; t[s]=null; const d=score(t)-cur; if(d>bestDelta+1e-9){bestDelta=d;best=t;} }
     }
     if(best){ a=best; cur+=bestDelta; improved=true; }
   }
   return {a,cur};
 }
-function optimize(){
+function optimize(circleId=null){
+  const slots=circleId===null?SLOT_IDS:CIRCLES[circleId].slots;
+  const score=circleId===null?a=>scoreAll(a).goal:a=>circleDetail(a,circleId).bonus;
+  const locked={...assign};
+  for(const s of slots) locked[s]=null;
+  const start={...locked}, used=new Set(Object.values(locked));
+  for(const s of slots){
+    const h=heroById(assign[s]);
+    if(h?.unit[slotUnit[s]]&&!used.has(h.id)){ start[s]=h.id; used.add(h.id); }
+  }
   // time-budget scheduling: multi-start hill climb baseline -> simulated annealing refinement, best-so-far kept throughout
   const ms=+($('saMs').value||4000);
   const t0=Date.now();
-  let best={a:{...assign},cur:scoreAll(assign).goal};
+  let best={a:start,cur:score(start)};
   const take=r=>{ if(r.cur>best.cur+1e-9)best=r; };
-  take(hillClimb(assign));
-  take(hillClimb(greedyFill()));
-  while(Date.now()-t0<ms*0.3){ take(hillClimb(randomFill())); }
+  take(hillClimb(start,slots,score));
+  take(hillClimb(greedyFill(slots,locked,score),slots,score));
+  while(Date.now()-t0<ms*0.3){ take(hillClimb(randomFill(slots,locked),slots,score)); }
   while(Date.now()-t0<ms){
-    take(anneal(best.a, Math.min(900, ms-(Date.now()-t0))));
+    take(anneal(best.a, Math.min(900, ms-(Date.now()-t0)),slots,score));
   }
-  take(hillClimb(best.a));
-  return {assign:best.a, goal:best.cur};
+  take(hillClimb(best.a,slots,score));
+  return {assign:best.a, slots, circleId};
 }
-function greedyFill(){
-  const a={}; SLOT_IDS.forEach(s=>a[s]=null); const used=new Set();
-  for(const s of [...SLOT_IDS].sort(()=>Math.random()-0.5)){
+function greedyFill(slots,locked,score){
+  const a={...locked}, used=new Set(Object.values(locked));
+  for(const s of [...slots].sort(()=>Math.random()-0.5)){
     let bh=null,bg=-1;
     for(const h of eligibleFor(s).filter(h=>!used.has(h.id))){
-      const t={...a}; t[s]=h.id; const g=scoreAll(t).goal;
+      const t={...a}; t[s]=h.id; const g=score(t);
       if(g>bg+1e-9){bg=g;bh=h;}
     }
     if(bh){a[s]=bh.id;used.add(bh.id);}
   }
   return a;
 }
-function propose(a){
+function propose(a,slots){
   const r=Math.random();
-  const filled=SLOT_IDS.filter(s=>a[s]!=null);
+  const filled=slots.filter(s=>a[s]!=null);
   const used=new Set(Object.values(a).filter(x=>x));
   if(r<0.4){ // swap an unplaced hero into a slot (half the time greedily pick max shared camps with neighbors)
-    const s=SLOT_IDS[Math.floor(Math.random()*SLOT_IDS.length)];
+    const s=slots[Math.floor(Math.random()*slots.length)];
     const c=eligibleFor(s).filter(h=>!used.has(h.id));
     if(!c.length) return null;
     let pick;
@@ -152,7 +161,7 @@ function propose(a){
     const t={...a}; t[s1]=h2.id; t[s2]=h1.id; return t;
   }
   if(filled.length){ // move to an empty slot
-    const empt=SLOT_IDS.filter(s=>a[s]==null);
+    const empt=slots.filter(s=>a[s]==null);
     if(!empt.length) return null;
     const s1=filled[Math.floor(Math.random()*filled.length)]; const h=heroById(a[s1]);
     const cands=empt.filter(s=>h.unit[slotUnit[s]]);
@@ -161,13 +170,13 @@ function propose(a){
   }
   return null;
 }
-function anneal(seed,ms){
-  let a={...seed}, cur=scoreAll(a).goal, bestA={...a}, best=cur;
+function anneal(seed,ms,slots,score){
+  let a={...seed}, cur=score(a), bestA={...a}, best=cur;
   const end=Date.now()+ms; let T=0.6;
   while(Date.now()<end){
     for(let k=0;k<300;k++){
-      const t=propose(a); if(!t) continue;
-      const g=scoreAll(t).goal, d=g-cur;
+      const t=propose(a,slots); if(!t) continue;
+      const g=score(t), d=g-cur;
       if(d>=0 || Math.random()<Math.exp(d/T)){
         a=t; cur=g;
         if(cur>best+1e-9){best=cur;bestA={...a};}
@@ -347,42 +356,44 @@ function renderPicker(){
   rm.onclick=()=>{pushUndo(); const s=selSlot; assign[selSlot]=null; renderAll(); renderHeroes(); pulseSlot(s);};
   head.appendChild(rm);
   box.appendChild(head);
-  const baseSc=scoreAll(assign);
+  const cid=SLOT_CIRCLE[selSlot], baseBonus=circleDetail(assign,cid).bonus;
   const cands=eligibleFor(selSlot).map(h=>{
     const dis=used.has(h.id)&&assign[selSlot]!==h.id;
     const here=assign[selSlot]===h.id;
-    let dGoal=0,d3=0;
-    if(!dis&&!here){ const sc=scoreAll({...assign,[selSlot]:h.id}); dGoal=sc.goal-baseSc.goal; d3=sc.total3-baseSc.total3; }
-    return {h,dis,here,dGoal,d3};
-  }).sort((a,b)=>(a.dis?1:0)-(b.dis?1:0)||b.dGoal-a.dGoal||b.d3-a.d3);
+    const delta=dis||here?0:circleDetail({...assign,[selSlot]:h.id},cid).bonus-baseBonus;
+    return {h,dis,here,delta};
+  }).sort((a,b)=>(a.dis?1:0)-(b.dis?1:0)||b.delta-a.delta);
   if(!cands.length){ box.appendChild(Object.assign(document.createElement('div'),{className:'hint',textContent:`英雄池里还没有已勾选「${UNITS[slotUnit[selSlot]].n}」兵种的英雄（或都已被占用）。`})); return; }
-  for(const {h,dis,here,d3} of cands){
+  for(const {h,dis,here,delta} of cands){
     const c=document.createElement('span');
     c.className='chip'+(dis?' dis':'');
     c.dataset.tip=heroTipHTML(h)+(dis?`<div>已占用：${escAttr(placedIn(h.id))}</div>`:'');
-    const delta=(!dis&&!here)?` <b style="color:${d3>=0?'var(--good)':'var(--red)'}" title="放上后三坊加成合计的变化；排序按当前目标（综合优先/总产量）的收益">Δ${d3>=0?'+':''}${d3.toFixed(1)}%</b>`:'';
-    c.innerHTML=`<b>${h.name}</b> ${'★'.repeat(h.stars)} <span style="display:inline-flex;gap:2px;align-items:center">${h.tags.map((t,i)=>t?icon(i,13):'').join('')}</span>${delta} ${here?'<b style="color:var(--good)">·已放置</b>':''}${dis?'<i>（已占用·'+placedIn(h.id)+'）</i>':''}`;
+    const change=(!dis&&!here)?` <b style="color:${delta>=0?'var(--good)':'var(--red)'}" title="换上该英雄后的本阵加成变化">Δ${delta>=0?'+':''}${delta.toFixed(1)}%</b>`:'';
+    c.innerHTML=`<b>${h.name}</b> ${'★'.repeat(h.stars)} <span style="display:inline-flex;gap:2px;align-items:center">${h.tags.map((t,i)=>t?icon(i,13):'').join('')}</span>${change} ${here?'<b style="color:var(--good)">·已放置</b>':''}${dis?'<i>（已占用·'+placedIn(h.id)+'）</i>':''}`;
     const cav=avaImg(h.name,18,'chipAva'); if(cav) c.prepend(cav);
     if(!dis) c.onclick=()=>{pushUndo(); assign[selSlot]=h.id; renderAll(); renderHeroes(); pulseSlot(selSlot);};
     box.appendChild(c);
   }
 }
 function placedIn(id){ for(const s of SLOT_IDS) if(assign[s]===id) return s+'阵'+CIRCLES[SLOT_CIRCLE[s]].short; return ''; }
-function renderResult(res, base){
+function renderResult(res){
   const box=$('result'), body=$('resultBody');
+  body._res=res;
   if(!res){ box.style.display='none'; return; }
   box.style.display='block';
+  const circle=res.circleId===null?null:CIRCLES[res.circleId];
+  $('resultTitle').textContent=circle?`${circle.short}阵摆放建议`:'四阵摆放建议';
   const scNew=scoreAll(res.assign), scOld=scoreAll(assign);
   let html='<div class="row" style="margin-bottom:6px">';
-  CIRCLES.forEach(c=>{
+  for(const c of circle?[circle]:CIRCLES){
     html+=`<span>${c.short}阵：${scOld.per[c.id].bonus.toFixed(1)}% → <b class="big">${scNew.per[c.id].bonus.toFixed(1)}%</b>　</span>`;
-  });
-  html+=`</div><div class="hint" style="margin-bottom:6px">${lex()?'综合之契优先规则下的最优（其余三阵之和在其之后最大）':'总产量最优'}；三坊加成合计 ${scOld.total3.toFixed(1)}% → ${scNew.total3.toFixed(1)}%</div>`;
+  }
+  const summary=circle?'其他三阵的摆放不变。':`${lex()?'目标：综合之契优先（其余三阵之和次之）':'目标：总产量'}；三坊加成合计 ${scOld.total3.toFixed(1)}% → ${scNew.total3.toFixed(1)}%`;
+  html+=`</div><div class="hint" style="margin-bottom:6px">${summary}</div>`;
   html+='<table><tr><th>法阵</th><th>格</th><th>兵种</th><th>英雄</th><th>星级</th></tr>';
-  for(const s of SLOT_IDS){ const h=heroById(res.assign[s]); html+=`<tr><td>${CIRCLES[SLOT_CIRCLE[s]].short}</td><td>${s}</td><td title="${UNITS[slotUnit[s]].n}">${unitIcon(slotUnit[s],16)}</td><td${h?` data-tip="${escAttr(heroTipHTML(h))}"`:''}>${h&&avaSrc(h.name)?`<img class="tdAva" src="${avaSrc(h.name)}" onerror="this.remove()">`:''}${h?h.name:'—'}</td><td style="white-space:nowrap">${h?Array.from({length:6},(_,i)=>starIcon(i<h.stars)).join(''):''}</td></tr>`; }
+  for(const s of res.slots){ const h=heroById(res.assign[s]); html+=`<tr><td>${CIRCLES[SLOT_CIRCLE[s]].short}</td><td>${s}</td><td title="${UNITS[slotUnit[s]].n}">${unitIcon(slotUnit[s],16)}</td><td${h?` data-tip="${escAttr(heroTipHTML(h))}"`:''}>${h&&avaSrc(h.name)?`<img class="tdAva" src="${avaSrc(h.name)}" onerror="this.remove()">`:''}${h?h.name:'—'}</td><td style="white-space:nowrap">${h?Array.from({length:6},(_,i)=>starIcon(i<h.stars)).join(''):''}</td></tr>`; }
   html+='</table>';
   body.innerHTML=html;
-  body._res=res;
 }
 function renderAll(){ renderTabs(); renderBoard(); renderPicker(); renderScore(); save(); }
 
@@ -415,11 +426,12 @@ function renderThemeRow(){
 themeMQ.addEventListener('change',()=>{ if(themeId==='auto') applyTheme(); });
 
 /* ================= undo ================= */
-function pushUndo(){ undoStack.push(JSON.stringify({heroes,assign,slotUnit,heroSeq})); if(undoStack.length>50) undoStack.shift(); }
+function pushUndo(){ renderResult(null); undoStack.push(JSON.stringify({heroes,assign,slotUnit,heroSeq})); if(undoStack.length>50) undoStack.shift(); }
 function undo(){
   const s=undoStack.pop();
   const el=$('saveStatus');
   if(!s){ if(el) el.textContent='↩ 没有可撤销的操作'; return; }
+  renderResult(null);
   const d=JSON.parse(s); heroes=d.heroes; assign=d.assign; slotUnit=d.slotUnit; heroSeq=d.heroSeq; selSlot=null;
   renderHeroes(); renderAll();
   if(el) el.textContent='↩ 已撤销 '+new Date().toLocaleTimeString();
@@ -580,15 +592,38 @@ $('btnPool').onclick=()=>{ showMask('poolMask',$('btnPool')); renderHeroes(); };
 $('poolClose').onclick=()=>hideMask('poolMask');
 $('poolMask').onclick=e=>{ if(e.target===$('poolMask')) hideMask('poolMask'); };
 document.addEventListener('keydown',e=>{ if(e.key==='Escape'){ if($('archMask').style.display==='flex') hideMask('archMask'); else if($('poolMask').style.display==='flex') hideMask('poolMask'); } });
-$('btnOptimize').onclick=()=>{
-  const b=$('btnOptimize'), old=b.textContent;
-  b.disabled=true; b.textContent='⏳ 计算中…';
-  setTimeout(()=>{ try{ renderResult(optimize(), scoreAll(assign).goal); } finally { b.disabled=false; b.textContent=old; } },30);
+const optimizeButtons=[$('btnOptimize'),$('btnOptimizeCircle')];
+function previewOptimization(circleId,button){
+  renderResult(null);
+  const label=button.textContent;
+  optimizeButtons.forEach(b=>{ b.disabled=true; });
+  button.textContent='⏳ 计算中…';
+  setTimeout(()=>{
+    try{
+      renderResult(optimize(circleId));
+      $('result').scrollIntoView({block:'start'});
+    } finally {
+      optimizeButtons.forEach(b=>{ b.disabled=false; });
+      button.textContent=label;
+    }
+  },30);
+}
+$('btnOptimize').onclick=e=>previewOptimization(null,e.currentTarget);
+$('btnOptimizeCircle').onclick=e=>previewOptimization(curCircle,e.currentTarget);
+$('btnApply').onclick=()=>{
+  const res=$('resultBody')._res;
+  if(!res) return;
+  pushUndo();
+  const changed=res.slots.filter(s=>assign[s]!==res.assign[s]);
+  for(const s of res.slots) assign[s]=res.assign[s];
+  if(res.circleId!==null) curCircle=res.circleId;
+  selSlot=null;
+  renderAll(); renderHeroes();
+  changed.forEach(pulseSlot);
 };
-$('btnApply').onclick=()=>{ const res=$('resultBody')._res; if(res){ pushUndo(); const old={...assign}; assign={...res.assign}; selSlot=null; $('result').style.display='none'; renderAll(); renderHeroes(); for(const s of SLOT_IDS) if(old[s]!==res.assign[s]) pulseSlot(s); } };
-$('btnBack').onclick=()=>{ $('result').style.display='none'; };
+$('btnBack').onclick=()=>renderResult(null);
 $('btnClear').onclick=()=>{ pushUndo(); SLOT_IDS.forEach(s=>assign[s]=null); selSlot=null; renderAll(); renderHeroes(); };
-$('lexMode').onchange=()=>renderAll();
+$('lexMode').onchange=()=>{ renderResult(null); renderAll(); };
 $('searchName').oninput=e=>{ searchQ=e.target.value.trim().toLowerCase(); renderHeroes(); };
 $('btnUndo').onclick=undo;
 $('btnFilterClear').onclick=()=>{ filterTags.clear(); filterUnits.clear(); renderFilterChips(); renderHeroes(); };
@@ -642,6 +677,7 @@ window.addEventListener('pagehide',()=>{
 });
 function applySave(d){
   if(!d||!Array.isArray(d.heroes)) return false;
+  renderResult(null);
   // length-based safe migration of unit arrays (old 9 entries: idx7=assassin, idx8=flier -> new 8: idx7=flier)
   d.heroes.forEach(h=>{ if(Array.isArray(h.unit)&&h.unit.length===9) h.unit.splice(7,1); });
   heroes=d.heroes; heroSeq=d.heroSeq||heroes.reduce((m,h)=>Math.max(m,h.id),0)+1;
@@ -689,7 +725,6 @@ async function boot(){
   if(!server) startProbe();
   try{ const ar=await fetch('assets/avatars/index.json',{cache:'no-store'}); if(ar.ok) AVA_INDEX=await ar.json(); }catch(e){}
   try{ const ir=await fetch('assets/icons/index.json',{cache:'no-store'}); if(ir.ok) ICON_INDEX=await ir.json(); }catch(e){}
-  const NAME_ALIAS={'尤米尔':'尤弥尔'}; for(const k in NAME_ALIAS){ const v=NAME_ALIAS[k]; if(AVA_INDEX[v]&&!AVA_INDEX[k]) AVA_INDEX[k]=AVA_INDEX[v]; } // seq/jobs persisted in save; heroes_seq/jobs.json indexes retired
   renderFilterChips(); renderHeroes(); applyTheme(); renderAll();
 }
 boot();

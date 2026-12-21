@@ -16,14 +16,17 @@
 <main>
   <div class="left">
     <div id="scoreBar"></div>
-    <div class="row" id="tabs" style="margin-bottom:8px"></div>
+    <div class="row" style="margin-bottom:8px">
+      <div class="row" id="tabs"></div>
+      <button id="btnOptimizeCircle" title="其他三阵不动，已上阵英雄不会被调走">优化本阵</button>
+    </div>
     <div id="board"><svg id="svg" viewBox="0 0 100 100" preserveAspectRatio="none"></svg></div>
     <div class="card" id="pickerCard" style="margin-top:10px">
       <h3>当前摆放 <span class="hint">（先点上方格子，再点下方候选）</span></h3>
       <div id="picker"></div>
     </div>
     <div class="row" style="margin-top:8px">
-      <button id="btnOptimize" class="primary">⚡ 计算最优摆放</button>
+      <button id="btnOptimize" class="primary">⚡ 优化四阵</button>
       <button id="btnClear">清空全部</button>
       <button id="btnUndo" title="Ctrl+Z">↩ 撤销</button>
       <span id="saveStatus" class="hint"></span>
@@ -32,7 +35,7 @@
       <span class="legend"><span>连线：<b style="color:var(--c0)">淡黄=0 条</b><b style="color:var(--c1)">深蓝=1 条</b><b style="color:var(--c2)">蓝=2 条</b><b style="color:var(--c3)">亮青=3 条</b></span></span>
     </div>
     <div class="card" id="result" style="margin-top:10px;display:none">
-      <h3>最优摆放结果 <button id="btnApply" style="float:right;padding:2px 10px">应用</button><button id="btnBack" style="float:right;padding:2px 10px;margin-right:6px">回到当前</button></h3>
+      <h3><span id="resultTitle">四阵摆放建议</span> <button id="btnApply" style="float:right;padding:2px 10px">应用</button><button id="btnBack" style="float:right;padding:2px 10px;margin-right:6px">回到当前</button></h3>
       <div id="resultBody"></div>
     </div>
   </div>

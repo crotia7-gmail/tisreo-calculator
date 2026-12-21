@@ -1,22 +1,22 @@
 # Tisreo Contract Placement Calculator
 
-A placement optimizer for the four contract circles of the Floating Realm in Langrisser Mobile (the Composite circle and the Wood, Iron and Stone workshop circles). Heroes are exclusive across circles; adjacent heroes share faction tags, and each shared tag forms a contract line. The tool searches for the assignment that maximizes the resulting production bonus.
+A placement optimizer for the four contract circles of the Floating Realm in Langrisser Mobile (the Composite circle and the Wood, Iron and Stone workshop circles). Optimize all four circles together or work through them one at a time. Each hero can occupy only one slot across all four circles. Adjacent heroes form one contract line for each faction they share.
 
 The application is a four-file frontend (markup, stylesheet, game-model constants, application logic) served by a small Node server that also persists a shared save. A packaged build embeds the Node runtime, so end users run one executable without installing anything.
 
 ## Screenshots
 
-| Board and contract lines | Candidate picker (sorted by gain) |
+| Board and contract lines | Candidate picker (change in circle bonus) |
 | --- | --- |
 | ![Board](docs/shots/board.jpg) | ![Picker](docs/shots/picker.jpg) |
-| Optimization result | Hero pool (inline editing) |
-| ![Results](docs/shots/results.jpg) | ![Pool](docs/shots/pool.jpg) |
+| Single-circle preview (Wood) | Hero pool (inline editing) |
+| ![Wood circle result](docs/shots/results.jpg) | ![Pool](docs/shots/pool.jpg) |
 | Adding heroes (search + filters) | Light theme |
 | ![Add](docs/shots/add.jpg) | ![Light](docs/shots/light.jpg) |
 
 ## Running
 
-End users: unpack `release.zip` and double-click `tisreo.exe`. The browser opens at http://localhost:8642.
+On Windows, download `release.zip` from [GitHub Releases](https://github.com/crotia7-gmail/tisreo-calculator/releases/latest) or [Gitee Releases](https://gitee.com/crotia/tisreo-calculator/releases). Extract the ZIP and double-click `tisreo.exe`. The browser opens at http://localhost:8642.
 
 From source (Node 18 or later, no other dependencies):
 
@@ -26,11 +26,18 @@ This starts the server if needed and opens the browser. `npm run autostart` inst
 
 On Windows PowerShell with a restrictive execution policy, invoke `npm.cmd` instead of `npm`.
 
+## Optimizing placements
+
+- **Optimize current circle (`优化本阵`)**: select a circle and click the button beside its tab. Heroes assigned to the other three circles stay in place and are unavailable to this search. The preview shows only the selected circle and its bonus change.
+- **Optimize all four (`优化四阵`)**: search all circles together. This can move heroes between circles to improve the overall layout.
+
+Click **Apply (`应用`)** to use the preview, or **Back (`回到当前`)** to discard it. Use **Undo (`撤销`)** to restore the previous placement after applying. For a one-slot change, click the slot and compare candidates by the displayed change in that circle's bonus.
+
 ## Behavior
 
 - 28 slots across four circles; a hero occupies at most one slot in total.
 - Bonuses: +0.1% per star, +0.5% per contract line; the Composite circle's bonus also applies to the three workshops.
-- The optimizer combines multi-start hill climbing with simulated annealing under a time budget (1.2 / 4 / 12 s). The default objective is lexicographic (Composite first); an equal-weight sum is available.
+- The optimizer combines multi-start hill climbing with simulated annealing under a 1.2, 4, or 12 second search budget. Single-circle search targets that circle's own bonus. Four-circle search prioritizes the Composite circle by default; turning that preference off scores `3 × Composite + Wood + Iron + Stone`.
 - The hero pool supports inline star and class editing (classes limited to each hero's job tree), search, faction and class filters, and an undo stack (Ctrl+Z).
 - Heroes are added from a bundled catalogue of 275 entries with faction/class filters and batch selection; a refresh button pulls catalogue updates from the source API when a credential file is present.
 - Saves are shared: every browser on the same address reads and writes the same save, with reconnect and backup handling.

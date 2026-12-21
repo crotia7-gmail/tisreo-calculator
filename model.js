@@ -158,7 +158,7 @@ const SEED_HEROES=[
   {name:'杰利奥鲁&蕾拉',stars:3,tags:['起源','战略'],unit:['圣职']},
   {name:'克丽丝',stars:6,tags:['主角','光辉','公主'],unit:['圣职']},
   {name:'艾梅达',stars:6,tags:['主角','光辉','超凡'],unit:['圣职']},
-  {name:'尤米尔',stars:3,tags:['光辉','黑暗','传说'],unit:['圣职']},
+  {name:'尤弥尔',stars:3,tags:['光辉','黑暗','传说'],unit:['圣职']},
   {name:'女神化身',stars:3,tags:['光辉','起源','超凡'],unit:['圣职']},
   {name:'梅露帕妮',stars:6,tags:['光辉','公主','传说'],unit:['圣职']},
   {name:'安娜',stars:6,tags:['帝国','公主'],unit:['圣职']},
