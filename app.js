@@ -8,12 +8,14 @@ let filterTags=new Set(), filterUnits=new Set(); // multi-select filters: OR wit
 let undoStack=[], searchQ='';
 let slotUnit = {}; SLOT_IDS.forEach(s=>slotUnit[s]=CIRCLES[SLOT_CIRCLE[s]].unitDef[s]);
 let assign = {}; SLOT_IDS.forEach(s=>assign[s]=null);
+let lockedSlots=new Set();
 
 const $ = id=>document.getElementById(id);
 let heroMap=new Map();
 const heroById=id=>heroMap.get(id)||null;
 const starIcon=(f,s=12)=>`<svg width="${s}" height="${s}" viewBox="0 0 24 24" style="vertical-align:-1px"><path d="M12 2.5l2.9 6.2 6.6.8-4.9 4.6 1.3 6.6-5.9-3.3-5.9 3.3 1.3-6.6L2.5 9.5l6.6-.8z" fill="${f?'var(--gold)':'none'}" stroke="${f?'none':'var(--dim)'}" stroke-width="1.5"/></svg>`;
 const SVG={
+  lock:'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg>',
   trash:'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 10v6M14 10v6"/></svg>',
   sword:'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 17.5L3 6V3h3l11.5 11.5M13 19l6-6M16 16l4 4M19 21l2-2"/></svg>',
   plus:'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
@@ -65,7 +67,7 @@ function scoreAll(a){
 }
 
 /* ================= optimizer (multi-start hill climb, cross-circle exclusivity) ================= */
-function eligibleFor(slot){ return heroes.filter(h=>h.unit[slotUnit[slot]]); }
+function eligibleFor(slot){ return heroes.filter(h=>!h.excluded&&h.unit[slotUnit[slot]]); }
 function randomFill(slots,locked){
   const a={...locked}, used=new Set(Object.values(locked));
   for(const s of [...slots].sort(()=>Math.random()-0.5)){
@@ -101,14 +103,16 @@ function hillClimb(a0,slots,score){
   return {a,cur};
 }
 function optimize(circleId=null){
-  const slots=circleId===null?SLOT_IDS:CIRCLES[circleId].slots;
+  const scope=circleId===null?SLOT_IDS:CIRCLES[circleId].slots;
+  const slots=scope.filter(s=>!lockedSlots.has(s));
+  if(!slots.length) return {assign:{...assign},slots:scope,circleId};
   const score=circleId===null?a=>scoreAll(a).goal:a=>circleDetail(a,circleId).bonus;
   const locked={...assign};
   for(const s of slots) locked[s]=null;
   const start={...locked}, used=new Set(Object.values(locked));
   for(const s of slots){
     const h=heroById(assign[s]);
-    if(h?.unit[slotUnit[s]]&&!used.has(h.id)){ start[s]=h.id; used.add(h.id); }
+    if(h&&!h.excluded&&h.unit[slotUnit[s]]&&!used.has(h.id)){ start[s]=h.id; used.add(h.id); }
   }
   // time-budget scheduling: multi-start hill climb baseline -> simulated annealing refinement, best-so-far kept throughout
   const ms=+($('saMs').value||4000);
@@ -122,7 +126,7 @@ function optimize(circleId=null){
     take(anneal(best.a, Math.min(900, ms-(Date.now()-t0)),slots,score));
   }
   take(hillClimb(best.a,slots,score));
-  return {assign:best.a, slots, circleId};
+  return {assign:best.a,slots:scope,circleId};
 }
 function greedyFill(slots,locked,score){
   const a={...locked}, used=new Set(Object.values(locked));
@@ -216,10 +220,26 @@ function renderFilterChips(){
     ub.appendChild(b);
   });
 }
+function toggleExcluded(h){
+  const slot=SLOT_IDS.find(s=>assign[s]===h.id);
+  if(!h.excluded&&slot){
+    if(lockedSlots.has(slot)) return;
+    if(!confirm(`禁用「${h.name}」会将其从${CIRCLES[SLOT_CIRCLE[slot]].short}阵 ${slot} 移除，保留星级和兵种。继续吗？`)) return;
+  }
+  pushUndo();
+  if(h.excluded) delete h.excluded;
+  else {
+    h.excluded=true;
+    if(slot) assign[slot]=null;
+  }
+  renderHeroes(); renderAll();
+}
 function renderHeroes(){
   heroMap=new Map(heroes.map(h=>[h.id,h]));
   const box=$('heroes'); const keepScroll=box.scrollTop; box.innerHTML='';
   let list=[...heroes];
+  $('excludedCount').textContent=heroes.filter(h=>h.excluded).length;
+  if($('onlyExcluded').checked) list=list.filter(h=>h.excluded);
   list.sort((a,b)=>(a.seq!=null?a.seq:1e9)-(b.seq!=null?b.seq:1e9)||a.id-b.id); // fixed ascending release order (seq)
   if(filterTags.size) list=list.filter(h=>[...filterTags].some(i=>h.tags[i]));
   if(filterUnits.size) list=list.filter(h=>[...filterUnits].some(i=>h.unit[i]));
@@ -228,9 +248,11 @@ function renderHeroes(){
   const bp=$('btnPool'); if(bp) bp.innerHTML=SVG.users+' 英雄池 '+heroes.length;
   for(const h of list){
     const row=document.createElement('div'); row.className='heroRow'; row.dataset.tip=heroTipHTML(h);
+    if(h.excluded) row.classList.add('excluded');
     const rav=avaImg(h.name,32,'rowAva'); if(rav) row.appendChild(rav);
     const dep=document.createElement('span'); dep.className='deployIcn';
     const placed=Object.values(assign).includes(h.id);
+    const lockedSlot=placed&&[...lockedSlots].find(s=>assign[s]===h.id);
     dep.innerHTML=placed?SVG.sword:'';
     if(placed) dep.title='已上阵：'+placedIn(h.id);
     row.appendChild(dep);
@@ -238,10 +260,14 @@ function renderHeroes(){
     const step=starPick(h.stars, v=>{ pushUndo(); h.stars=v; renderHeroes(); renderAll(); });
     const tg=document.createElement('span'); tg.className='icons'; tg.innerHTML=h.tags.map((t,i)=>t?icon(i,15):'').join('');
     const un=document.createElement('span'); un.className='icons units';
-    (h.jobs||UNITS.map((_,i)=>i)).forEach(i=>{
+    (h.jobs?.length?h.jobs:enabledJobs(h.unit)).forEach(i=>{
       const u=UNITS[i];
       const b=document.createElement('button'); b.className='unitTgl'+(h.unit[i]?' on':' off');
       b.title=u.n+(h.unit[i]?'（已解锁·点击收回）':'（未解锁·点击解锁，对应转职）');
+      if(lockedSlot&&slotUnit[lockedSlot]===i){
+        b.disabled=true;
+        b.title=u.n+'（请先解锁阵位）';
+      }
       b.innerHTML=unitIcon(i,15);
       b.onclick=()=>{
         const next=!h.unit[i];
@@ -254,13 +280,22 @@ function renderHeroes(){
     });
     row.append(nm,tg,step,un);
     if(h.dropped&&h.dropped.length){ const dr=document.createElement('span'); dr.className='drops'; dr.innerHTML=h.dropped.map(t=>`<span class="dropTag" title="${escAttr(t)}：不在计算器兵种表，四阵均无此要求">${escAttr(t)}</span>`).join(''); row.appendChild(dr); }
-    const del=document.createElement('button'); del.className='mini danger'; del.style.marginLeft='auto'; del.innerHTML=SVG.trash; del.title='删除英雄';
+    const toggle=document.createElement('button');
+    toggle.className='mini excludeToggle';
+    toggle.disabled=!!lockedSlot;
+    toggle.textContent=h.excluded?'启用':'禁用';
+    toggle.title=toggle.disabled?'请先解锁该阵位':h.excluded?'重新参与摆阵':'暂不参与摆阵，保留星级和兵种';
+    toggle.setAttribute('aria-label',toggle.textContent+h.name);
+    toggle.onclick=()=>toggleExcluded(h);
+    row.appendChild(toggle);
+    const del=document.createElement('button'); del.className='mini danger'; del.innerHTML=SVG.trash; del.title='删除英雄';
+    if(lockedSlot){ del.disabled=true; del.title='请先解锁该阵位'; }
     del.onclick=()=>{ if(!confirm('删除英雄「'+h.name+'」？若已上阵会同时清掉其格子。')) return;
       pushUndo(); heroes=heroes.filter(x=>x!==h); SLOT_IDS.forEach(s=>{if(assign[s]===h.id)assign[s]=null;}); renderHeroes(); renderAll(); };
     row.append(del);
     box.appendChild(row);
   }
-  if(!heroes.length) box.innerHTML='<div class="hint">还没有英雄，点右上「＋ 添加英雄」选取候选。</div>';
+  if(!list.length) box.innerHTML=`<div class="hint">${!heroes.length?'还没有英雄，点右上「＋ 添加英雄」选取候选。':'没有符合条件的英雄。'}</div>`;
   box.scrollTop=keepScroll;
   save();
 }
@@ -302,6 +337,7 @@ function renderBoard(){
   for(const s of c.slots){
     const d=document.createElement('div');
     d.className='node'+(assign[s]?' filled':' empty')+(selSlot===s?' sel':'');
+    d.dataset.slot=s;
     d.style.left=c.pos[s].x+'%'; d.style.top=c.pos[s].y+'%';
     const h=heroById(assign[s]);
     const av=h?avaSrc(h.name):'';
@@ -313,6 +349,13 @@ function renderBoard(){
     const circle=document.createElement('div'); circle.className='avaCircle';
     if(av) circle.style.backgroundImage=`url('${av}')`;
     if(h){
+      if(lockedSlots.has(s)){
+        const lock=document.createElement('span');
+        lock.className='slotLock';
+        lock.innerHTML=SVG.lock;
+        lock.title='阵位已锁定';
+        d.appendChild(lock);
+      }
       const sub=document.createElement('div'); sub.className='nodeSub';
       sub.innerHTML=`<div class="st">${'★'.repeat(h.stars)||'0★'}</div><div class="tags">${h.tags.map((t,i)=>t?icon(i,28):'').join('')}</div>`;
       d.append(circle,sub);
@@ -350,8 +393,37 @@ function renderPicker(){
   const sel=document.createElement('select');
   UNITS.forEach((u,i)=>{const o=document.createElement('option');o.value=i;o.textContent=u.n;sel.appendChild(o);});
   sel.value=slotUnit[selSlot];
-  sel.onchange=()=>{pushUndo(); slotUnit[selSlot]=+sel.value; renderAll();};
+  const locked=lockedSlots.has(selSlot);
+  sel.disabled=locked;
+  sel.onchange=()=>{
+    pushUndo();
+    slotUnit[selSlot]=+sel.value;
+    const h=heroById(assign[selSlot]);
+    if(h&&!h.unit[slotUnit[selSlot]]) assign[selSlot]=null;
+    renderAll();
+  };
   head.appendChild(sel);
+  if(assign[selSlot]!=null){
+    const lock=document.createElement('button');
+    lock.className='mini';
+    lock.innerHTML=SVG.lock+(locked?'解锁阵位':'锁定阵位');
+    lock.setAttribute('aria-pressed',String(locked));
+    lock.onclick=()=>{
+      pushUndo();
+      if(locked) lockedSlots.delete(selSlot);
+      else lockedSlots.add(selSlot);
+      renderAll();
+    };
+    head.appendChild(lock);
+  }
+  if(locked){
+    const hint=document.createElement('span');
+    hint.className='hint';
+    hint.textContent='优化和清空时保留此英雄。';
+    head.appendChild(hint);
+    box.appendChild(head);
+    return;
+  }
   const rm=document.createElement('button'); rm.style.padding='2px 8px'; rm.textContent='✕ 移除该格英雄';
   rm.onclick=()=>{pushUndo(); const s=selSlot; assign[selSlot]=null; renderAll(); renderHeroes(); pulseSlot(s);};
   head.appendChild(rm);
@@ -376,6 +448,16 @@ function renderPicker(){
   }
 }
 function placedIn(id){ for(const s of SLOT_IDS) if(assign[s]===id) return s+'阵'+CIRCLES[SLOT_CIRCLE[s]].short; return ''; }
+function resultHero(h){
+  if(!h) return '<span class="hint">空位</span>';
+  const avatar=avaSrc(h.name);
+  return `<span data-tip="${escAttr(heroTipHTML(h))}">${avatar?`<img class="tdAva" src="${escAttr(avatar)}" onerror="this.remove()">`:''}${escAttr(h.name)}</span>`;
+}
+function bonusChange(before,after){
+  const delta=Math.round((after-before)*10)/10;
+  const color=delta>0?'var(--good)':delta<0?'var(--red)':'var(--dim)';
+  return `${before.toFixed(1)}% → <b>${after.toFixed(1)}%</b> <span style="color:${color}">${delta?`(${delta>0?'+':''}${delta.toFixed(1)})`:'持平'}</span>`;
+}
 function renderResult(res){
   const box=$('result'), body=$('resultBody');
   body._res=res;
@@ -384,18 +466,40 @@ function renderResult(res){
   const circle=res.circleId===null?null:CIRCLES[res.circleId];
   $('resultTitle').textContent=circle?`${circle.short}阵摆放建议`:'四阵摆放建议';
   const scNew=scoreAll(res.assign), scOld=scoreAll(assign);
-  let html='<div class="row" style="margin-bottom:6px">';
+  const changes=res.slots.filter(s=>assign[s]!==res.assign[s]);
+  $('btnApply').disabled=!changes.length;
+  let html='<div class="row resultBonuses" title="括号内为加成变化，单位：百分点">';
   for(const c of circle?[circle]:CIRCLES){
-    html+=`<span>${c.short}阵：${scOld.per[c.id].bonus.toFixed(1)}% → <b class="big">${scNew.per[c.id].bonus.toFixed(1)}%</b>　</span>`;
+    html+=`<span>${c.short}阵：${bonusChange(scOld.per[c.id].bonus,scNew.per[c.id].bonus)}</span>`;
   }
-  const summary=circle?'其他三阵的摆放不变。':`${lex()?'目标：综合之契优先（其余三阵之和次之）':'目标：总产量'}；三坊加成合计 ${scOld.total3.toFixed(1)}% → ${scNew.total3.toFixed(1)}%`;
-  html+=`</div><div class="hint" style="margin-bottom:6px">${summary}</div>`;
-  html+='<table><tr><th>法阵</th><th>格</th><th>兵种</th><th>英雄</th><th>星级</th></tr>';
-  for(const s of res.slots){ const h=heroById(res.assign[s]); html+=`<tr><td>${CIRCLES[SLOT_CIRCLE[s]].short}</td><td>${s}</td><td title="${UNITS[slotUnit[s]].n}">${unitIcon(slotUnit[s],16)}</td><td${h?` data-tip="${escAttr(heroTipHTML(h))}"`:''}>${h&&avaSrc(h.name)?`<img class="tdAva" src="${avaSrc(h.name)}" onerror="this.remove()">`:''}${h?h.name:'—'}</td><td style="white-space:nowrap">${h?Array.from({length:6},(_,i)=>starIcon(i<h.stars)).join(''):''}</td></tr>`; }
-  html+='</table>';
+  const fixed=res.slots.filter(s=>lockedSlots.has(s));
+  if(!circle) html+=`<span>三坊加成合计：${bonusChange(scOld.total3,scNew.total3)}</span>`;
+  const summary=circle?'其他三阵不变':lex()?'综合之契优先':'总产量优先';
+  html+=`</div><div class="row resultSummary"><b>${changes.length?`${changes.length} / ${res.slots.length} 个阵位变动`:'本次未找到更高收益的摆法'}</b>
+    <span class="hint">${summary}${fixed.length?` · 已锁定 ${fixed.join('、')}`:''}</span>`;
+  if(changes.length&&changes.length<res.slots.length) html+='<label><input type="checkbox" id="onlyChanges"> 只看变动</label>';
+  html+='</div><div class="resultTable"><table><thead><tr><th>法阵</th><th>格</th><th>兵种</th><th>当前英雄</th><th>建议英雄</th><th>建议星级</th></tr></thead><tbody>';
+  for(const s of res.slots){
+    const old=heroById(assign[s]), next=heroById(res.assign[s]);
+    const changed=changes.includes(s);
+    const stars=next?Array.from({length:6},(_,i)=>starIcon(i<next.stars)).join(''):'';
+    html+=`<tr class="${changed?'changed':'unchanged'}">
+      <td>${CIRCLES[SLOT_CIRCLE[s]].short}</td><td>${s}</td>
+      <td title="${UNITS[slotUnit[s]].n}">${unitIcon(slotUnit[s],16)}</td>
+      <td>${resultHero(old)}</td>
+      <td>${changed?resultHero(next):`<span class="hint">${lockedSlots.has(s)?'已锁定':'不变'}</span>`}</td>
+      <td>${stars}</td></tr>`;
+  }
+  html+='</tbody></table></div>';
   body.innerHTML=html;
+  const filter=$('onlyChanges');
+  if(filter) filter.onchange=()=>body.querySelector('table').classList.toggle('onlyChanges',filter.checked);
 }
-function renderAll(){ renderTabs(); renderBoard(); renderPicker(); renderScore(); save(); }
+function renderAll(){
+  for(const s of lockedSlots) if(assign[s]==null) lockedSlots.delete(s);
+  $('btnClear').textContent=lockedSlots.size?'清空未锁定阵位':'清空全部';
+  renderTabs(); renderBoard(); renderPicker(); renderScore(); save();
+}
 
 /* ================= themes ================= */
 const THEMES=[
@@ -426,13 +530,14 @@ function renderThemeRow(){
 themeMQ.addEventListener('change',()=>{ if(themeId==='auto') applyTheme(); });
 
 /* ================= undo ================= */
-function pushUndo(){ renderResult(null); undoStack.push(JSON.stringify({heroes,assign,slotUnit,heroSeq})); if(undoStack.length>50) undoStack.shift(); }
+function pushUndo(){ renderResult(null); undoStack.push(JSON.stringify({heroes,assign,slotUnit,heroSeq,lockedSlots:[...lockedSlots]})); if(undoStack.length>50) undoStack.shift(); }
 function undo(){
   const s=undoStack.pop();
   const el=$('saveStatus');
   if(!s){ if(el) el.textContent='↩ 没有可撤销的操作'; return; }
   renderResult(null);
   const d=JSON.parse(s); heroes=d.heroes; assign=d.assign; slotUnit=d.slotUnit; heroSeq=d.heroSeq; selSlot=null;
+  lockedSlots=new Set(d.lockedSlots);
   renderHeroes(); renderAll();
   if(el) el.textContent='↩ 已撤销 '+new Date().toLocaleTimeString();
 }
@@ -447,7 +552,29 @@ document.addEventListener('keydown',e=>{
 let archData=null; const archCampsSel=new Set(), archUnitsSel=new Set(), archStars={}, archSel=new Set();
 const archTags=camps=>{const t=Array(12).fill(false);(camps||'').split(',').forEach(c=>{const i=campIdx(c);if(i>=0)t[i]=true;});return t;};
 const archUnits=troops=>{const u=Array(UNITS.length).fill(false);(troops||[]).forEach(t=>{const i=unitIdx(t);if(i>=0)u[i]=true;});return u;};
-function archLoad(){ if(archData) return Promise.resolve(archData); return fetch('shaiyou_archive.json').then(r=>{if(!r.ok)throw new Error(r.status);return r.json();}).then(j=>{archData=j;return j;}); }
+const enabledJobs=unit=>unit.flatMap((on,i)=>on?[i]:[]);
+function fillMissingJobs(){
+  if(!archData) return;
+  const byName=new Map(archData.heroes.map(h=>[h.name,h]));
+  for(const h of heroes){
+    if(h.jobs?.length) continue;
+    const entry=byName.get(h.name);
+    if(!entry||!Array.isArray(entry.troops)) continue;
+    const allowed=archUnits(entry.troops);
+    h.jobs=enabledJobs(allowed);
+    h.unit=allowed.map((valid,i)=>valid&&!!h.unit[i]);
+    h.dropped=archDropped(entry);
+  }
+}
+async function archLoad(){
+  if(archData) return archData;
+  const r=await fetch('shaiyou_archive.json');
+  if(!r.ok) throw new Error(r.status);
+  const data=await r.json();
+  if(!Array.isArray(data?.heroes)) throw new Error('Invalid hero catalogue');
+  archData=data;
+  return data;
+}
 function openArchDlg(src){
   showMask('archMask',src);
   archLoad().then(renderArch).catch(()=>{ $('archGrid').innerHTML=''; $('archMsg').textContent='英雄数据文件缺失（仅本地服务器模式可用，分享版不带）。'; });
@@ -459,7 +586,7 @@ function addArchHero(h,stars){
   const unit=archUnits(h.troops);
   if(!unit.some(Boolean)) return false; // dragon/assassin/navy only: no circle requires them, import blocked
   pushUndo();
-  heroes.push({id:heroSeq++,name:h.name,stars,tags:archTags(h.camps),unit,dropped:archDropped(h),seq:h.sort_order,jobs:archUnits(h.troops).map((v,i)=>v?i:-1).filter(i=>i>=0)});
+  heroes.push({id:heroSeq++,name:h.name,stars,tags:archTags(h.camps),unit,dropped:archDropped(h),seq:h.sort_order,jobs:enabledJobs(unit)});
   return true;
 }
 function renderArch(){
@@ -547,7 +674,7 @@ document.addEventListener('pointerout',e=>{ if(!e.relatedTarget||!e.relatedTarge
 document.addEventListener('click',()=>{ tipEl.style.display='none'; },true);
 window.addEventListener('scroll',()=>{ tipEl.style.display='none'; },true);
 function pulseSlot(s){
-  const n=[...document.querySelectorAll('#board .node')].find(n=>n.querySelector('.slotId').textContent.startsWith(s+' '));
+  const n=document.querySelector(`#board .node[data-slot="${s}"]`);
   if(n){ n.classList.add('pulse'); n.addEventListener('animationend',()=>n.classList.remove('pulse'),{once:true}); }
 }
 
@@ -622,18 +749,19 @@ $('btnApply').onclick=()=>{
   changed.forEach(pulseSlot);
 };
 $('btnBack').onclick=()=>renderResult(null);
-$('btnClear').onclick=()=>{ pushUndo(); SLOT_IDS.forEach(s=>assign[s]=null); selSlot=null; renderAll(); renderHeroes(); };
+$('btnClear').onclick=()=>{ pushUndo(); for(const s of SLOT_IDS) if(!lockedSlots.has(s)) assign[s]=null; selSlot=null; renderAll(); renderHeroes(); };
 $('lexMode').onchange=()=>{ renderResult(null); renderAll(); };
 $('searchName').oninput=e=>{ searchQ=e.target.value.trim().toLowerCase(); renderHeroes(); };
+$('onlyExcluded').onchange=renderHeroes;
 $('btnUndo').onclick=undo;
-$('btnFilterClear').onclick=()=>{ filterTags.clear(); filterUnits.clear(); renderFilterChips(); renderHeroes(); };
+$('btnFilterClear').onclick=()=>{ filterTags.clear(); filterUnits.clear(); $('onlyExcluded').checked=false; renderFilterChips(); renderHeroes(); };
 
 /* ================= persistence (localStorage) ================= */
 const LS_KEY='tlc-save-v1';
 let serverMode=false, saveTimer=null; // server mode: live read/write data/heroes_data.json, shared across browsers
 function save(){
   const payload=JSON.stringify({
-    fmtVer:2, savedAt:Date.now(), heroes, heroSeq, assign, slotUnit, tagNames,
+    fmtVer:2, savedAt:Date.now(), heroes, heroSeq, assign, slotUnit, tagNames, lockedSlots:[...lockedSlots],
   });
   lastSavedAt=JSON.parse(payload).savedAt;
   // synchronous local backup (no debounce): fallback source during server disconnect/restart races
@@ -681,6 +809,7 @@ function applySave(d){
   // length-based safe migration of unit arrays (old 9 entries: idx7=assassin, idx8=flier -> new 8: idx7=flier)
   d.heroes.forEach(h=>{ if(Array.isArray(h.unit)&&h.unit.length===9) h.unit.splice(7,1); });
   heroes=d.heroes; heroSeq=d.heroSeq||heroes.reduce((m,h)=>Math.max(m,h.id),0)+1;
+  fillMissingJobs();
   SLOT_IDS.forEach(s=>{ assign[s]=(d.assign&&d.assign[s]!=null&&heroes.some(h=>h.id===d.assign[s]))?d.assign[s]:null; });
   if(d.fmtVer===2){
     if(d.slotUnit) SLOT_IDS.forEach(s=>{ if(d.slotUnit[s]!=null&&d.slotUnit[s]<UNITS.length) slotUnit[s]=d.slotUnit[s]; });
@@ -689,7 +818,8 @@ function applySave(d){
     SLOT_IDS.forEach(s=>{ slotUnit[s]=CIRCLES[SLOT_CIRCLE[s]].unitDef[s]; });
   }
   // self-heal: drop placements violating current slot unit requirements
-  SLOT_IDS.forEach(s=>{ const h=heroes.find(x=>x.id===assign[s]); if(h && !h.unit[slotUnit[s]]) assign[s]=null; });
+  SLOT_IDS.forEach(s=>{ const h=heroes.find(x=>x.id===assign[s]); if(h&&(h.excluded||!h.unit[slotUnit[s]])) assign[s]=null; });
+  lockedSlots=new Set(Array.isArray(d.lockedSlots)?SLOT_IDS.filter(s=>assign[s]!=null&&d.lockedSlots.includes(s)):[]);
   if(Array.isArray(d.tagNames)&&d.tagNames.length===12){
     // legacy short-name saves -> migrate to full archive names (index order unchanged)
     tagNames=(d.tagNames.join(',')==='主角,光辉,起源,帝国,黑暗,公主,战略,流星,传说,时空,超凡,转生')?[...TAG_NAMES]:d.tagNames;
@@ -704,6 +834,7 @@ function seed(){
     const unit=Array(UNITS.length).fill(false); h.unit.forEach(u=>{const i=unitIdx(u); if(i>=0)unit[i]=true;});
     heroes.push({id:heroSeq++,name:h.name,stars:h.stars,tags,unit});
   });
+  fillMissingJobs();
 }
 
 async function boot(){
@@ -711,8 +842,12 @@ async function boot(){
   let server=null;
   try{ const r=await fetch(API,{cache:'no-store'}); if(r.ok) server=await r.json(); }catch(e){}
   const sT=(server&&server.savedAt)||0, lT=(local&&local.savedAt)||0;
+  const pick=(server&&sT>=lT)?server:local;
+  if(!pick||pick.heroes?.some(h=>!h.jobs?.length)){
+    // Offline mode can still display the classes already recorded in the save.
+    try{ await archLoad(); }catch(e){}
+  }
   if(server||local){
-    const pick=(server&&sT>=lT)?server:local;
     applySave(pick); lastSavedAt=(pick&&pick.savedAt)||0;
     serverMode=!!server||location.protocol!=='file:';
     if(pick===local&&local){ pendingPayload=JSON.stringify(local); if(serverMode) flushSave(); }

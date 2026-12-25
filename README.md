@@ -33,6 +33,12 @@ On Windows PowerShell with a restrictive execution policy, invoke `npm.cmd` inst
 
 Click **Apply (`应用`)** to use the preview, or **Back (`回到当前`)** to discard it. Use **Undo (`撤销`)** to restore the previous placement after applying. For a one-slot change, click the slot and compare candidates by the displayed change in that circle's bonus.
 
+Select an occupied slot and click **Lock slot (`锁定阵位`)** to keep that hero in place during either search and when clearing the board. Unlock the slot before removing the hero or disabling the required class.
+
+In the pool, **Disable (`禁用`)** temporarily removes a hero from recommendations and manual placement without losing stars or class settings. Use **Show disabled only (`只看已禁用`)** to find and re-enable heroes. Both locks and exclusions persist across restarts.
+
+The results table compares current and suggested heroes side by side. **Show changes only (`只看变动`)** hides unchanged slots. The numbers in parentheses show the bonus change in percentage points.
+
 ## Behavior
 
 - 28 slots across four circles; a hero occupies at most one slot in total.

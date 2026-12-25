@@ -70,6 +70,8 @@
   .avaCircle{width:84px;height:84px;border-radius:0;border:none;padding:0;background:color-mix(in srgb,var(--node2),transparent 38%);background-size:100% 100%;background-position:center;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;box-shadow:0 2px 8px rgba(0,0,0,.28)}
   .node.empty .avaCircle{border:2px dashed var(--node-empty-border);border-radius:2px;padding:4px;background:color-mix(in srgb,var(--node-empty2),transparent 50%);background-size:cover}
   .node.sel .avaCircle{box-shadow:0 0 0 3px color-mix(in srgb,var(--cyan),transparent 55%)}
+  .slotLock{position:absolute;right:-8px;top:-8px;display:grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--badge-bg);color:var(--gold);border:1px solid currentColor;box-shadow:0 2px 5px #0006;z-index:3}
+  #picker button[aria-pressed=true]{color:var(--gold);border-color:currentColor}
   .nodeSub{position:absolute;top:100%;left:50%;transform:translateX(-50%);margin-top:3px;display:flex;flex-direction:column;align-items:center;gap:1px;pointer-events:none}
   .nodeBadge{position:absolute;top:-11px;left:-11px;width:36px;height:36px;display:flex;align-items:center;justify-content:center;z-index:3;filter:drop-shadow(0 1px 3px rgba(0,0,0,.55))}
   .node .nodeSub .st{font-size:14px;color:var(--gold);text-shadow:0 1px 2px rgba(0,0,0,.6);letter-spacing:.5px;white-space:nowrap;-webkit-text-stroke:1px rgba(0,0,0,.55)}
@@ -106,6 +108,11 @@
   .heroRow .icons{width:54px;flex:none}
   .heroRow .icons.units{width:190px;flex:none}
   .heroRow .starPick{width:100px;flex:none}
+  .heroRow .excludeToggle{margin-left:auto}
+  .heroRow.excluded>:not(button){opacity:.48}
+  .heroRow.excluded .excludeToggle{color:var(--good);border-color:currentColor}
+  .heroRow button.mini:disabled{opacity:.4;cursor:not-allowed}
+  .heroRow .unitTgl:disabled{cursor:not-allowed}
   .drops{display:inline-flex;gap:2px;flex:none;align-items:center}
   .deployIcn{width:16px;flex:none;text-align:center;font-size:12px;color:var(--good);cursor:default}
   .deployIcn svg{display:block;margin:0 auto}
@@ -156,6 +163,16 @@
   .legend b{margin-right:12px;font-weight:600}
   table{border-collapse:collapse;width:100%}
   td,th{border-bottom:1px solid var(--line);padding:3px 6px;font-size:12px;text-align:left}
+  .resultBonuses{gap:4px 16px;font-variant-numeric:tabular-nums}
+  .resultBonuses>span{white-space:nowrap}
+  .resultSummary{margin:10px 0 6px}
+  .resultSummary label{margin-left:auto;cursor:pointer}
+  .resultTable{overflow-x:auto}
+  .resultTable td,.resultTable th{white-space:nowrap;padding:6px}
+  .resultTable .changed{background:color-mix(in srgb,var(--cyan),transparent 91%)}
+  .resultTable .changed td:first-child{box-shadow:inset 2px 0 var(--cyan)}
+  .resultTable .changed td:nth-child(5){font-weight:600}
+  .resultTable .onlyChanges .unchanged{display:none}
   .del{color:var(--red);cursor:pointer;margin-left:auto}
   #poolMask{position:fixed;inset:0;background:color-mix(in srgb,var(--bg),transparent 55%);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);display:none;align-items:center;justify-content:center;z-index:40}
   #archMask{position:fixed;inset:0;background:color-mix(in srgb,var(--bg),transparent 55%);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);display:none;align-items:center;justify-content:center;z-index:45}
