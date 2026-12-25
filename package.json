@@ -1,6 +1,6 @@
 {
   "name": "tisreo-calculator",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "description": "Langrisser Mobile contract-circle placement optimizer: single-file page plus a zero-dependency local server",
   "private": true,
   "license": "MIT",

@@ -53,11 +53,16 @@ const atomicWrite = (file, buf) => {
   fs.writeFileSync(tmp, buf);
   fs.renameSync(tmp, file);
 };
-const cors = res => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-};
+const localHosts = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`]);
+const publicFiles = new Set(['/index.html', '/app.js', '/model.js', '/style.css']);
+const assetPath = /^\/assets\/(?:avatars\/(?:index\.json|hero-\d+\.webp)|icons\/(?:index\.json|(?:camp|unit)-\d+\.png)|fonts\/[\w-]+\.(?:otf|ttf|woff2))$/;
+function allowAPI(req) {
+  const { host, origin, 'sec-fetch-site': site } = req.headers;
+  if (site && site !== 'same-origin' && site !== 'none') return false;
+  // Browsers include Origin on POST, including pagehide beacons.
+  if (origin !== undefined || req.method === 'POST') return origin === 'http://' + host;
+  return true;
+}
 
 // ================= asset pack TLP1 codec (single source of format) =================
 // layout: 'TLP1' + u32 manifestLen + manifest JSON{name:{o,len,mime}} + concatenated blobs
@@ -211,18 +216,35 @@ function status() {
 function serve() {
   Pack.load();
   http.createServer((req, res) => {
-    const u = decodeURIComponent(req.url.split('?')[0]);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('Referrer-Policy', 'same-origin');
+    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; img-src 'self' data: https://shaiyou-imgcdn.app.workbuddy.host; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+    if (!localHosts.has(req.headers.host)) { res.writeHead(403); res.end(); return; }
+    const u = req.url.split('?')[0];
     if (u.startsWith('/api/')) {
-      cors(res);
-      if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
+      if (!allowAPI(req)) { sendJSON(res, { ok: false }, 403); return; }
       if (u === '/api/data') {
-        if (req.method === 'GET') { sendJSON(res, fs.existsSync(FILE.save) ? JSON.parse(fs.readFileSync(FILE.save, 'utf8')) : null); return; }
+        if (req.method === 'GET') {
+          try { sendJSON(res, fs.existsSync(FILE.save) ? JSON.parse(fs.readFileSync(FILE.save, 'utf8')) : null); }
+          catch (e) { sendJSON(res, { ok: false }, 500); }
+          return;
+        }
         if (req.method === 'POST') {
+          const type = (req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+          if (type !== 'application/json' && type !== 'text/plain') { sendJSON(res, { ok: false }, 415); return; }
           let body = '';
+          req.setEncoding('utf8');
           req.on('data', c => { body += c; if (body.length > 2e7) req.destroy(); });
           req.on('end', () => {
-            try { JSON.parse(body); atomicWrite(FILE.save, body); sendJSON(res, { ok: true }); }
-            catch (e) { sendJSON(res, { ok: false }, 400); }
+            let data;
+            try { data = JSON.parse(body); }
+            catch (e) { sendJSON(res, { ok: false }, 400); return; }
+            if (!Array.isArray(data?.heroes) || !data.assign || !data.slotUnit) {
+              sendJSON(res, { ok: false }, 400); return;
+            }
+            try { atomicWrite(FILE.save, body); sendJSON(res, { ok: true }); }
+            catch (e) { sendJSON(res, { ok: false }, 500); }
           });
           return;
         }
@@ -231,17 +253,21 @@ function serve() {
       if (u === '/api/update-archive') {
         if (req.method !== 'POST') { res.writeHead(405); res.end(); return; }
         updateArchive().then(r => sendJSON(res, Object.assign({ ok: true }, r)))
-          .catch(e => sendJSON(res, { ok: false, error: String(e.message || e) }, 502));
+          .catch(() => sendJSON(res, { ok: false, error: 'Catalogue refresh failed' }, 502));
         return;
       }
       res.writeHead(404); res.end(); return;
     }
-    if (u.startsWith('/data/')) { res.writeHead(403); res.end(); return; } // personal data forbidden
+    if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); res.end(); return; }
+    if (u.startsWith('/data/')) { res.writeHead(403); res.end(); return; }
     if (u === '/shaiyou_archive.json') { sendFile(res, FILE.archive); return; } // explicit archive route
-    if (Pack.map && u.startsWith('/assets/')) { Pack.serve(u.slice(8), res); return; } // virtual prefix served from pack
-    const file = path.normalize(path.join(ROOT, u === '/' ? '/index.html' : u));
-    if (!file.startsWith(ROOT)) { res.writeHead(403); res.end(); return; }
-    sendFile(res, file);
+    if (assetPath.test(u)) {
+      if (Pack.map) Pack.serve(u.slice(8), res);
+      else sendFile(res, path.join(ROOT, u));
+      return;
+    }
+    if (u === '/' || publicFiles.has(u)) { sendFile(res, path.join(ROOT, u === '/' ? 'index.html' : u)); return; }
+    res.writeHead(404); res.end();
   }).listen(PORT, '127.0.0.1', () => {
     console.log('Tisreo calculator serving: ' + URL + '  (save: data/heroes_data.json, Ctrl+C to stop)');
     openBrowser();

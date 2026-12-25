@@ -18,6 +18,8 @@ The application is a four-file frontend (markup, stylesheet, game-model constant
 
 On Windows, download `release.zip` from [GitHub Releases](https://github.com/crotia7-gmail/tisreo-calculator/releases/latest) or [Gitee Releases](https://gitee.com/crotia/tisreo-calculator/releases). Extract the ZIP and double-click `tisreo.exe`. The browser opens at http://localhost:8642.
 
+To upgrade, close the calculator tabs, stop the old `tisreo.exe` processes, and back up `data/heroes_data.json`. Extract the new ZIP into a fresh directory, copy the save into its `data/` folder, and run the new executable. Version 1.1.0 includes server changes, so replace the executable as well as the frontend files.
+
 From source (Node 18 or later, no other dependencies):
 
     npm start
@@ -39,13 +41,19 @@ In the pool, **Disable (`禁用`)** temporarily removes a hero from recommendati
 
 The results table compares current and suggested heroes side by side. **Show changes only (`只看变动`)** hides unchanged slots. The numbers in parentheses show the bonus change in percentage points.
 
+Search runs in a background worker. **Cancel (`取消计算`)** stops it without applying changes. Editing a placement, hero or optimization objective also cancels the active search. Evaluation counts include repeated layouts.
+
+**Magic Stone analysis (`魔导石收益分析`)** finds the best available substitute for each unlocked, occupied slot in the current or suggested layout. Each row is independent: all other slots stay fixed, so two rows may suggest the same hero. Changes are in percentage points. The three-workshop total counts Composite changes three times. If no substitute qualifies, the comparison uses an empty slot.
+
+**My layouts (`我的方案`)** saves named four-circle layouts and slot requirements. Save the current placement or an unapplied suggestion, then compare bonuses and changed slots before switching. Layouts share the current hero pool, class settings and locks. Resolve any conflicts shown in the table before switching.
+
 ## Behavior
 
 - 28 slots across four circles; a hero occupies at most one slot in total.
 - Bonuses: +0.1% per star, +0.5% per contract line; the Composite circle's bonus also applies to the three workshops.
 - The optimizer combines multi-start hill climbing with simulated annealing under a 1.2, 4, or 12 second search budget. Single-circle search targets that circle's own bonus. Four-circle search prioritizes the Composite circle by default; turning that preference off scores `3 × Composite + Wood + Iron + Stone`.
 - The hero pool supports inline star and class editing (classes limited to each hero's job tree), search, faction and class filters, and an undo stack (Ctrl+Z).
-- Heroes are added from a bundled catalogue of 275 entries with faction/class filters and batch selection; a refresh button pulls catalogue updates from the source API when a credential file is present.
+- Heroes are added from a bundled catalogue of 277 entries with faction/class filters and batch selection; a refresh button pulls catalogue updates from the source API when a credential file is present.
 - Saves are shared: every browser on the same address reads and writes the same save, with reconnect and backup handling.
 
 ## Layout
@@ -62,7 +70,9 @@ The results table compares current and suggested heroes side by side. **Show cha
     docs/shots/     README screenshots
     release/        build output (not committed)
 
-The server serves `/assets/*` from the pack and keeps `data/` private (403 on direct requests). The catalogue is exposed only through its explicit route.
+The server listens on IPv4 loopback. Open `http://localhost:8642/` or `http://127.0.0.1:8642/`. Each address has its own browser backup and shares the same server save. The API rejects cross-origin browser requests and requires a matching Origin for writes. This protects against other websites; programs running on the same computer are still trusted. Opening `index.html` directly uses browser storage only.
+
+Only the frontend files, supported assets and the catalogue route are served as static content. Direct requests to `data/` are forbidden. The interface cannot be embedded in another page.
 
 ## Scripts
 

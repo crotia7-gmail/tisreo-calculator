@@ -37,7 +37,7 @@ fs.writeFileSync(path.join(REL, 'README.txt'), [
   '  The in-app refresh button needs your own API credential file',
   '  (data/shaiyou_auth.json), which is not included.',
   '- The exe is unsigned: SmartScreen may warn about an unknown publisher;',
-  '  choose "Run anyway". Add an antivirus exclusion if flagged.',
+  '  verify the ZIP checksum against the release notes before running.',
   '- assets.pack contains game icons, portraits and Apple fonts for personal',
   '  use only; do not redistribute.',
 ].join('\r\n'), 'utf8');

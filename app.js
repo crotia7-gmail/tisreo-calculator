@@ -9,6 +9,7 @@ let undoStack=[], searchQ='';
 let slotUnit = {}; SLOT_IDS.forEach(s=>slotUnit[s]=CIRCLES[SLOT_CIRCLE[s]].unitDef[s]);
 let assign = {}; SLOT_IDS.forEach(s=>assign[s]=null);
 let lockedSlots=new Set();
+let plans=[];
 
 const $ = id=>document.getElementById(id);
 let heroMap=new Map();
@@ -43,7 +44,10 @@ function starPick(cur,onSet){
   }
   return w;
 }
-const heroTipHTML=h=>`${avaSrc(h.name)?`<img src="${avaSrc(h.name)}" style="width:28px;height:28px;border-radius:0;object-fit:cover;float:left;margin-right:8px" onerror="this.remove()">`:''}<div class="tipName">${escAttr(h.name)}</div><div class="tipStars">${Array.from({length:6},(_,i)=>starIcon(i<h.stars)).join('')}</div><div>阵营：${escAttr(tagNames.filter((n,i)=>h.tags[i]).join('、')||'无')}</div><div>兵种：${escAttr(UNITS.filter((u,i)=>h.unit[i]).map(u=>u.n).join('、')||'无')}</div>${h.dropped&&h.dropped.length?`<div class="hint">未纳入：${escAttr(h.dropped.join('、'))}（四阵均无此要求）</div>`:''}`;
+document.addEventListener('error',e=>{
+  if(e.target instanceof HTMLImageElement&&e.target.hasAttribute('data-hide-broken')) e.target.remove();
+},true);
+const heroTipHTML=h=>`${avaSrc(h.name)?`<img src="${escAttr(avaSrc(h.name))}" style="width:28px;height:28px;border-radius:0;object-fit:cover;float:left;margin-right:8px" data-hide-broken>`:''}<div class="tipName">${escAttr(h.name)}</div><div class="tipStars">${Array.from({length:6},(_,i)=>starIcon(i<h.stars)).join('')}</div><div>阵营：${escAttr(tagNames.filter((n,i)=>h.tags[i]).join('、')||'无')}</div><div>兵种：${escAttr(UNITS.filter((u,i)=>h.unit[i]).map(u=>u.n).join('、')||'无')}</div>${h.dropped&&h.dropped.length?`<div class="hint">未纳入：${escAttr(h.dropped.join('、'))}（四阵均无此要求）</div>`:''}`;
 const escAttr=s=>s.replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');
 const wLine=()=>0.5; // weights fixed (customization removed 2026-12)
 const wStar=()=>0.1;
@@ -52,10 +56,14 @@ const icon=(i,s)=>ICON_INDEX.camp&&ICON_INDEX.camp[i]?`<img class="icn" src="ass
 const unitIcon=(u,s)=>ICON_INDEX.unit&&ICON_INDEX.unit[u]?`<img class="icn" src="assets/icons/${ICON_INDEX.unit[u]}" width="${s}" height="${s}" title="${UNITS[u].n}" alt="${UNITS[u].n}">`:`<svg class="icn" viewBox="0 0 24 24" width="${s}" height="${s}" title="${UNITS[u].n}">${UNITS[u].c}</svg>`; // official tile icons (final choice; built-in square base is the official look)
 
 /* ================= scoring ================= */
+function buildLinks(){
+  return CIRCLES.map(c=>c.edges.map(edge=>edge.split('|')));
+}
+const circleLinks=buildLinks();
 function sharedCount(h1,h2){ let n=0; for(let i=0;i<12;i++) if(h1.tags[i]&&h2.tags[i]) n++; return n; }
 function circleDetail(a,cid){
   let lines=0, stars=0;
-  for(const e of CIRCLES[cid].edges){ const [s1,s2]=e.split('|'); const h1=heroById(a[s1]), h2=heroById(a[s2]); if(h1&&h2) lines+=sharedCount(h1,h2); }
+  for(const [s1,s2] of circleLinks[cid]){ const h1=heroById(a[s1]), h2=heroById(a[s2]); if(h1&&h2) lines+=sharedCount(h1,h2); }
   for(const s of CIRCLES[cid].slots){ const h=heroById(a[s]); if(h) stars+=h.stars; }
   return { lines, stars, bonus: lines*wLine()+stars*wStar() };
 }
@@ -68,6 +76,26 @@ function scoreAll(a){
 
 /* ================= optimizer (multi-start hill climb, cross-circle exclusivity) ================= */
 function eligibleFor(slot){ return heroes.filter(h=>!h.excluded&&h.unit[slotUnit[slot]]); }
+// Each worker owns a fresh snapshot. Dense indices stay local even for sparse save IDs.
+function indexSearch(count,filter){
+  const candidates=new Map();
+  for(const s of SLOT_IDS){
+    const unit=slotUnit[s];
+    if(!candidates.has(unit)) candidates.set(unit,filter(s));
+  }
+  const n=heroes.length;
+  const lines=new Uint8Array(n*n);
+  for(let i=0;i<n;i++){
+    heroes[i].searchIndex=i;
+    for(let j=0;j<=i;j++){
+      lines[i*n+j]=lines[j*n+i]=count(heroes[i],heroes[j]);
+    }
+  }
+  return {
+    eligibleFor:s=>candidates.get(slotUnit[s]),
+    sharedCount:(a,b)=>lines[a.searchIndex*n+b.searchIndex],
+  };
+}
 function randomFill(slots,locked){
   const a={...locked}, used=new Set(Object.values(locked));
   for(const s of [...slots].sort(()=>Math.random()-0.5)){
@@ -102,11 +130,15 @@ function hillClimb(a0,slots,score){
   }
   return {a,cur};
 }
-function optimize(circleId=null){
+function optimize(circleId,ms){
   const scope=circleId===null?SLOT_IDS:CIRCLES[circleId].slots;
   const slots=scope.filter(s=>!lockedSlots.has(s));
-  if(!slots.length) return {assign:{...assign},slots:scope,circleId};
-  const score=circleId===null?a=>scoreAll(a).goal:a=>circleDetail(a,circleId).bonus;
+  let evaluations=0;
+  if(!slots.length) return {assign:{...assign},slots:scope,circleId,evaluations};
+  const score=a=>{
+    evaluations++;
+    return circleId===null?scoreAll(a).goal:circleDetail(a,circleId).bonus;
+  };
   const locked={...assign};
   for(const s of slots) locked[s]=null;
   const start={...locked}, used=new Set(Object.values(locked));
@@ -115,7 +147,6 @@ function optimize(circleId=null){
     if(h&&!h.excluded&&h.unit[slotUnit[s]]&&!used.has(h.id)){ start[s]=h.id; used.add(h.id); }
   }
   // time-budget scheduling: multi-start hill climb baseline -> simulated annealing refinement, best-so-far kept throughout
-  const ms=+($('saMs').value||4000);
   const t0=Date.now();
   let best={a:start,cur:score(start)};
   const take=r=>{ if(r.cur>best.cur+1e-9)best=r; };
@@ -126,7 +157,7 @@ function optimize(circleId=null){
     take(anneal(best.a, Math.min(900, ms-(Date.now()-t0)),slots,score));
   }
   take(hillClimb(best.a,slots,score));
-  return {assign:best.a,slots:scope,circleId};
+  return {assign:best.a,slots:scope,circleId,evaluations};
 }
 function greedyFill(slots,locked,score){
   const a={...locked}, used=new Set(Object.values(locked));
@@ -151,7 +182,11 @@ function propose(a,slots){
     let pick;
     if(Math.random()<0.5){
       const hs=[];
-      for(const e of CIRCLES[SLOT_CIRCLE[s]].edges){ const p=e.split('|'); if(p[0]===s||p[1]===s){ const o=heroById(a[p[0]===s?p[1]:p[0]]); if(o)hs.push(o); } }
+      for(const [left,right] of circleLinks[SLOT_CIRCLE[s]]){
+        if(left!==s&&right!==s) continue;
+        const other=heroById(a[left===s?right:left]);
+        if(other) hs.push(other);
+      }
       let bs=-1; pick=c[0];
       for(const h of c){ let sc=0; for(const o of hs) sc+=sharedCount(h,o); if(sc>bs){bs=sc;pick=h;} }
     } else pick=c[Math.floor(Math.random()*c.length)];
@@ -200,7 +235,7 @@ function renderTabs(){
     b.className='tab'+(c.id===curCircle?' on':'');
     b.textContent=`${c.short} +${sc.per[c.id].bonus.toFixed(1)}%`;
     b.title=c.name;
-    b.onclick=()=>{curCircle=c.id; selSlot=null; renderAll();};
+    b.onclick=()=>{curCircle=c.id; selSlot=null; renderAll(false);};
     box.appendChild(b);
   });
 }
@@ -297,7 +332,6 @@ function renderHeroes(){
   }
   if(!list.length) box.innerHTML=`<div class="hint">${!heroes.length?'还没有英雄，点右上「＋ 添加英雄」选取候选。':'没有符合条件的英雄。'}</div>`;
   box.scrollTop=keepScroll;
-  save();
 }
 function renderBoard(){
   const board=$('board');
@@ -367,7 +401,7 @@ function renderBoard(){
     }
     d.addEventListener('click',ev=>{
       ev.stopPropagation();
-      selSlot=s; renderAll();
+      selSlot=s; renderAll(false);
     });
     board.appendChild(d);
   }
@@ -441,7 +475,7 @@ function renderPicker(){
     c.className='chip'+(dis?' dis':'');
     c.dataset.tip=heroTipHTML(h)+(dis?`<div>已占用：${escAttr(placedIn(h.id))}</div>`:'');
     const change=(!dis&&!here)?` <b style="color:${delta>=0?'var(--good)':'var(--red)'}" title="换上该英雄后的本阵加成变化">Δ${delta>=0?'+':''}${delta.toFixed(1)}%</b>`:'';
-    c.innerHTML=`<b>${h.name}</b> ${'★'.repeat(h.stars)} <span style="display:inline-flex;gap:2px;align-items:center">${h.tags.map((t,i)=>t?icon(i,13):'').join('')}</span>${change} ${here?'<b style="color:var(--good)">·已放置</b>':''}${dis?'<i>（已占用·'+placedIn(h.id)+'）</i>':''}`;
+    c.innerHTML=`<b>${escAttr(h.name)}</b> ${'★'.repeat(h.stars)} <span style="display:inline-flex;gap:2px;align-items:center">${h.tags.map((t,i)=>t?icon(i,13):'').join('')}</span>${change} ${here?'<b style="color:var(--good)">·已放置</b>':''}${dis?'<i>（已占用·'+placedIn(h.id)+'）</i>':''}`;
     const cav=avaImg(h.name,18,'chipAva'); if(cav) c.prepend(cav);
     if(!dis) c.onclick=()=>{pushUndo(); assign[selSlot]=h.id; renderAll(); renderHeroes(); pulseSlot(selSlot);};
     box.appendChild(c);
@@ -451,16 +485,175 @@ function placedIn(id){ for(const s of SLOT_IDS) if(assign[s]===id) return s+'阵
 function resultHero(h){
   if(!h) return '<span class="hint">空位</span>';
   const avatar=avaSrc(h.name);
-  return `<span data-tip="${escAttr(heroTipHTML(h))}">${avatar?`<img class="tdAva" src="${escAttr(avatar)}" onerror="this.remove()">`:''}${escAttr(h.name)}</span>`;
+  return `<span data-tip="${escAttr(heroTipHTML(h))}">${avatar?`<img class="tdAva" src="${escAttr(avatar)}" data-hide-broken>`:''}${escAttr(h.name)}</span>`;
 }
 function bonusChange(before,after){
   const delta=Math.round((after-before)*10)/10;
   const color=delta>0?'var(--good)':delta<0?'var(--red)':'var(--dim)';
   return `${before.toFixed(1)}% → <b>${after.toFixed(1)}%</b> <span style="color:${color}">${delta?`(${delta>0?'+':''}${delta.toFixed(1)})`:'持平'}</span>`;
 }
+function stoneAlternatives(a,slots){
+  const used=new Set(Object.values(a));
+  const base=scoreAll(a).per;
+  const rows=[];
+  for(const s of slots){
+    const hero=heroById(a[s]);
+    if(!hero||lockedSlots.has(s)) continue;
+    const cid=SLOT_CIRCLE[s];
+    let replacement=null;
+    let best=-Infinity;
+    for(const h of eligibleFor(s)){
+      if(used.has(h.id)) continue;
+      const bonus=circleDetail({...a,[s]:h.id},cid).bonus;
+      if(bonus>best+1e-9){ best=bonus; replacement=h; }
+    }
+    if(!replacement) best=circleDetail({...a,[s]:null},cid).bonus;
+    // Integer tenths keep ties and zero-loss comparisons stable.
+    const delta=Math.round((best-base[cid].bonus)*10);
+    rows.push({s,hero,replacement,delta,total:delta*(cid===0?3:1)});
+  }
+  return rows.sort((x,y)=>x.total-y.total);
+}
+function stoneChange(tenths){
+  const color=tenths<0?'var(--red)':'var(--good)';
+  const text=tenths?`${tenths>0?'+':''}${(tenths/10).toFixed(1)}`:'持平';
+  return `<b style="color:${color}">${text}</b>`;
+}
+function showStoneAnalysis(res=null){
+  const rows=stoneAlternatives(res?res.assign:assign,res?res.slots:SLOT_IDS);
+  const free=rows.filter(r=>r.replacement&&r.delta>=0);
+  const filter=$('stoneFree');
+  filter.checked=false;
+  filter.disabled=!free.length;
+  $('stoneSource').textContent=res?(res.circleId===null?'四阵建议':CIRCLES[res.circleId].short+'阵建议'):'当前四阵';
+  $('stoneSummary').textContent=rows.length
+    ?`${rows.length} 个可分析阵位 · ${free.length} 个可无损替换 · ${rows.filter(r=>!r.replacement).length} 个无替补`
+    :'没有可分析的阵位，空位和锁定阵位已跳过。';
+  const render=()=>{
+    $('stoneRows').innerHTML=(filter.checked?free:rows).map(({s,hero,replacement,delta,total})=>{
+      const unit=slotUnit[s];
+      return `<tr><td>${CIRCLES[SLOT_CIRCLE[s]].short} ${s}</td><td>${resultHero(hero)}</td>
+        <td>${unitIcon(unit,16)} ${UNITS[unit].n}</td>
+        <td>${replacement?resultHero(replacement):'<span class="hint">无替补（留空）</span>'}</td>
+        <td>${stoneChange(delta)}</td><td>${stoneChange(total)}</td></tr>`;
+    }).join('');
+  };
+  filter.onchange=render;
+  render();
+  $('stoneAnalysis').hidden=false;
+  $('stoneAnalysis').scrollIntoView({block:'start'});
+}
+$('btnStone').onclick=()=>showStoneAnalysis();
+$('closeStone').onclick=()=>{ $('stoneAnalysis').hidden=true; };
+/* ================= saved layouts ================= */
+function openPlans(show,source='current'){
+  $('plans').hidden=!show;
+  $('btnPlans').setAttribute('aria-expanded',String(show));
+  if(!show) return;
+  $('planSource').value=source;
+  renderPlans();
+  $('plans').scrollIntoView({block:'start'});
+}
+function savePlan(res){
+  const name=$('planName').value.trim();
+  const status=$('planStatus');
+  if(!name){ status.textContent='请填写方案名称'; $('planName').focus(); return; }
+  const index=plans.findIndex(p=>p.name===name);
+  if(index>=0&&!confirm(`覆盖已有方案「${name}」？`)) return;
+  const a=res?res.assign:assign;
+  const names=Object.fromEntries(SLOT_IDS.map(s=>[s,heroById(a[s])?.name??null]));
+  const plan={name,names,units:{...slotUnit}};
+  pushUndo(true);
+  if(index<0) plans.push(plan);
+  else plans[index]=plan;
+  $('planName').value='';
+  renderPlans(); save();
+  status.textContent=`已保存「${name}」`;
+}
+function resolvePlan(plan,byName){
+  const a={},issues=[],changes=[],used=new Set();
+  for(const s of SLOT_IDS){
+    const name=plan.names[s], unit=plan.units[s];
+    const h=byName.get(name);
+    a[s]=h?.id??null;
+    if(!Number.isInteger(unit)||!UNITS[unit]) issues.push(`${s} 兵种无效`);
+    else if(name!=null&&!h) issues.push(`${s} ${name} 不在英雄池`);
+    else if(h?.excluded) issues.push(`${s} ${name} 已禁用`);
+    else if(h&&!h.unit[unit]) issues.push(`${s} ${name} 未勾选${UNITS[unit].n}`);
+    else if(h&&used.has(h.id)) issues.push(`${s} ${name} 重复上阵`);
+    if(h) used.add(h.id);
+    if(a[s]!==assign[s]||unit!==slotUnit[s]){
+      changes.push(s);
+      if(lockedSlots.has(s)) issues.push(`${s} 已锁定`);
+    }
+  }
+  return {a,issues,changes};
+}
+function comparePlan(plan,{a,changes}){
+  const box=$('planCompare');
+  if(!changes.length){ box.textContent='与当前摆法相同'; return; }
+  const row=(id,u)=>`${unitIcon(u,16)} ${UNITS[u].n} · ${resultHero(heroById(id))}`;
+  box.innerHTML=`<b>${escAttr(plan.name)} · ${changes.length} 个阵位变动</b>
+    <table><thead><tr><th>阵位</th><th>当前摆法</th><th>方案摆法</th></tr></thead><tbody>`+
+    changes.map(s=>`<tr><td>${CIRCLES[SLOT_CIRCLE[s]].short} ${s}</td><td>${row(assign[s],slotUnit[s])}</td><td>${row(a[s],plan.units[s])}</td></tr>`).join('')+'</tbody></table>';
+  box.scrollIntoView({block:'nearest'});
+}
+function renderPlans(){
+  if($('plans').hidden) return;
+  const body=$('planRows'),byName=new Map(heroes.map(h=>[h.name,h]));
+  $('planCompare').textContent='';
+  $('planStatus').textContent='';
+  const cells=a=>{
+    const sc=scoreAll(a);
+    return [...sc.per.map(c=>c.bonus),sc.total3].map(n=>`<td>${n.toFixed(1)}%</td>`).join('');
+  };
+  body.innerHTML=`<tr><td>当前摆法</td>${cells(assign)}<td>${plans.length} 套已保存</td></tr>`;
+  for(const plan of plans){
+    const resolved=resolvePlan(plan,byName);
+    const {a,issues,changes}=resolved;
+    const tr=body.insertRow();
+    tr.insertCell().textContent=plan.name;
+    if(issues.length){
+      const msg=tr.insertCell();
+      msg.colSpan=5; msg.className='conflict'; msg.textContent=issues.join('；');
+    }else tr.insertAdjacentHTML('beforeend',cells(a));
+    const actions=tr.insertCell();
+    const button=(label,click)=>{
+      const b=document.createElement('button');
+      b.className='mini'; b.textContent=label; b.onclick=click;
+      actions.appendChild(b);
+    };
+    if(!issues.length&&changes.length){
+      button('对比',()=>comparePlan(plan,resolved));
+      button('切换',()=>{
+        pushUndo();
+        assign={...a}; slotUnit={...plan.units}; selSlot=null;
+        renderHeroes(); renderAll();
+        $('planStatus').textContent=`已切换至「${plan.name}」，可撤销`;
+      });
+    }else if(!issues.length) actions.append('与当前相同 ');
+    button('删除',()=>{
+      if(!confirm(`删除方案「${plan.name}」？`)) return;
+      pushUndo(true);
+      plans=plans.filter(p=>p!==plan);
+      renderPlans(); save();
+      $('planStatus').textContent='方案已删除，可撤销';
+    });
+  }
+}
+$('btnPlans').onclick=()=>openPlans($('plans').hidden);
+$('closePlans').onclick=()=>openPlans(false);
+$('planForm').onsubmit=e=>{
+  e.preventDefault();
+  savePlan($('planSource').value==='suggestion'?$('resultBody')._res:null);
+};
 function renderResult(res){
+  $('stoneAnalysis').hidden=true;
+  if(!res&&activeSearch) stopSearch('数据已更改，计算已取消');
   const box=$('result'), body=$('resultBody');
   body._res=res;
+  $('planSource').options[1].disabled=!res;
+  if(!res) $('planSource').value='current';
   if(!res){ box.style.display='none'; return; }
   box.style.display='block';
   const circle=res.circleId===null?null:CIRCLES[res.circleId];
@@ -475,8 +668,12 @@ function renderResult(res){
   const fixed=res.slots.filter(s=>lockedSlots.has(s));
   if(!circle) html+=`<span>三坊加成合计：${bonusChange(scOld.total3,scNew.total3)}</span>`;
   const summary=circle?'其他三阵不变':lex()?'综合之契优先':'总产量优先';
-  html+=`</div><div class="row resultSummary"><b>${changes.length?`${changes.length} / ${res.slots.length} 个阵位变动`:'本次未找到更高收益的摆法'}</b>
+  const unchanged=res.evaluations?'本次未找到更高收益的摆法':'阵位均已锁定，无需优化';
+  html+=`</div><div class="row resultSummary"><b>${changes.length?`${changes.length} / ${res.slots.length} 个阵位变动`:unchanged}</b>
     <span class="hint">${summary}${fixed.length?` · 已锁定 ${fixed.join('、')}`:''}</span>`;
+  if(res.evaluations) html+=`<span class="hint" title="评分次数包含重复摆法">用时 ${(res.elapsed/1000).toFixed(2)} 秒 · 评分 ${res.evaluations.toLocaleString('zh-CN')} 次</span>`;
+  html+='<button class="mini" id="btnStonePreview">分析建议的魔导石收益</button>';
+  html+='<button class="mini" id="btnPlanPreview">保存为方案</button>';
   if(changes.length&&changes.length<res.slots.length) html+='<label><input type="checkbox" id="onlyChanges"> 只看变动</label>';
   html+='</div><div class="resultTable"><table><thead><tr><th>法阵</th><th>格</th><th>兵种</th><th>当前英雄</th><th>建议英雄</th><th>建议星级</th></tr></thead><tbody>';
   for(const s of res.slots){
@@ -492,13 +689,16 @@ function renderResult(res){
   }
   html+='</tbody></table></div>';
   body.innerHTML=html;
+  $('btnStonePreview').onclick=()=>showStoneAnalysis(res);
+  $('btnPlanPreview').onclick=()=>{ openPlans(true,'suggestion'); $('planName').focus(); };
   const filter=$('onlyChanges');
   if(filter) filter.onchange=()=>body.querySelector('table').classList.toggle('onlyChanges',filter.checked);
 }
-function renderAll(){
+function renderAll(persist=true){
   for(const s of lockedSlots) if(assign[s]==null) lockedSlots.delete(s);
   $('btnClear').textContent=lockedSlots.size?'清空未锁定阵位':'清空全部';
-  renderTabs(); renderBoard(); renderPicker(); renderScore(); save();
+  renderTabs(); renderBoard(); renderPicker(); renderScore(); renderPlans();
+  if(persist) save();
 }
 
 /* ================= themes ================= */
@@ -530,7 +730,11 @@ function renderThemeRow(){
 themeMQ.addEventListener('change',()=>{ if(themeId==='auto') applyTheme(); });
 
 /* ================= undo ================= */
-function pushUndo(){ renderResult(null); undoStack.push(JSON.stringify({heroes,assign,slotUnit,heroSeq,lockedSlots:[...lockedSlots]})); if(undoStack.length>50) undoStack.shift(); }
+function pushUndo(keepPreview=false){
+  if(!keepPreview) renderResult(null);
+  undoStack.push(JSON.stringify({heroes,assign,slotUnit,heroSeq,lockedSlots:[...lockedSlots],plans}));
+  if(undoStack.length>50) undoStack.shift();
+}
 function undo(){
   const s=undoStack.pop();
   const el=$('saveStatus');
@@ -538,6 +742,7 @@ function undo(){
   renderResult(null);
   const d=JSON.parse(s); heroes=d.heroes; assign=d.assign; slotUnit=d.slotUnit; heroSeq=d.heroSeq; selSlot=null;
   lockedSlots=new Set(d.lockedSlots);
+  plans=d.plans;
   renderHeroes(); renderAll();
   if(el) el.textContent='↩ 已撤销 '+new Date().toLocaleTimeString();
 }
@@ -719,24 +924,74 @@ $('btnPool').onclick=()=>{ showMask('poolMask',$('btnPool')); renderHeroes(); };
 $('poolClose').onclick=()=>hideMask('poolMask');
 $('poolMask').onclick=e=>{ if(e.target===$('poolMask')) hideMask('poolMask'); };
 document.addEventListener('keydown',e=>{ if(e.key==='Escape'){ if($('archMask').style.display==='flex') hideMask('archMask'); else if($('poolMask').style.display==='flex') hideMask('poolMask'); } });
-const optimizeButtons=[$('btnOptimize'),$('btnOptimizeCircle')];
-function previewOptimization(circleId,button){
-  renderResult(null);
-  const label=button.textContent;
-  optimizeButtons.forEach(b=>{ b.disabled=true; });
-  button.textContent='⏳ 计算中…';
-  setTimeout(()=>{
-    try{
-      renderResult(optimize(circleId));
-      $('result').scrollIntoView({block:'start'});
-    } finally {
-      optimizeButtons.forEach(b=>{ b.disabled=false; });
-      button.textContent=label;
-    }
-  },30);
+// Build the worker from the same scoring functions used by the board.
+// A Blob also works when the four frontend files are opened via file://.
+function createSearchWorker(){
+  const functions=[buildLinks,indexSearch,circleDetail,scoreAll,randomFill,hillClimb,
+    optimize,greedyFill,propose,anneal];
+  const source=`'use strict';
+    self.onmessage=({data})=>{
+      const {heroes,assign,slotUnit,lockedSlots,CIRCLES,SLOT_IDS,SLOT_CIRCLE}=data;
+      const heroMap=new Map(heroes.map(h=>[h.id,h]));
+      const heroById=${heroById}, wLine=${wLine}, wStar=${wStar}, lex=()=>data.priority;
+      ${functions.join('\n')}
+      const circleLinks=buildLinks();
+      const {sharedCount,eligibleFor}=indexSearch(${sharedCount},${eligibleFor});
+      self.postMessage(optimize(data.circleId,data.ms));
+    };`;
+  const url=URL.createObjectURL(new Blob([source],{type:'text/javascript'}));
+  try{ return new Worker(url); }
+  finally { URL.revokeObjectURL(url); }
 }
-$('btnOptimize').onclick=e=>previewOptimization(null,e.currentTarget);
-$('btnOptimizeCircle').onclick=e=>previewOptimization(curCircle,e.currentTarget);
+const optimizeButtons=[$('btnOptimize'),$('btnOptimizeCircle'),$('saMs')];
+let activeSearch=null;
+function stopSearch(message=''){
+  if(activeSearch){
+    clearInterval(activeSearch.timer);
+    activeSearch.worker.terminate();
+    activeSearch=null;
+  }
+  optimizeButtons.forEach(b=>{ b.disabled=false; });
+  $('searchProgress').hidden=true;
+  $('searchNotice').textContent=message;
+}
+function previewOptimization(circleId){
+  if(activeSearch) return;
+  renderResult(null);
+  $('searchNotice').textContent='';
+  const ms=Number($('saMs').value);
+  const start=performance.now();
+  const update=()=>{
+    const elapsed=performance.now()-start;
+    $('searchBar').value=Math.min(99,elapsed/ms*100);
+    $('searchTime').textContent=elapsed<ms?`预计剩余 ${((ms-elapsed)/1000).toFixed(1)} 秒`:'正在整理结果…';
+  };
+  const failure='后台计算失败，请刷新后重试';
+  try{
+    const worker=createSearchWorker();
+    const job={worker,timer:setInterval(update,100)};
+    activeSearch=job;
+    optimizeButtons.forEach(b=>{ b.disabled=true; });
+    $('searchScope').textContent=`正在优化${circleId===null?'四阵':CIRCLES[circleId].short+'阵'}`;
+    update();
+    $('searchProgress').hidden=false;
+    worker.onerror=worker.onmessageerror=()=>{
+      if(activeSearch===job) stopSearch(failure);
+    };
+    worker.onmessage=({data})=>{
+      if(activeSearch!==job) return;
+      data.elapsed=performance.now()-start;
+      stopSearch();
+      renderResult(data);
+      $('result').scrollIntoView({block:'start'});
+    };
+    worker.postMessage({heroes,assign,slotUnit,lockedSlots,CIRCLES,SLOT_IDS,SLOT_CIRCLE,
+      priority:lex(),circleId,ms});
+  }catch(e){ stopSearch(failure); }
+}
+$('cancelSearch').onclick=()=>stopSearch('已取消计算');
+$('btnOptimize').onclick=()=>previewOptimization(null);
+$('btnOptimizeCircle').onclick=()=>previewOptimization(curCircle);
 $('btnApply').onclick=()=>{
   const res=$('resultBody')._res;
   if(!res) return;
@@ -750,7 +1005,7 @@ $('btnApply').onclick=()=>{
 };
 $('btnBack').onclick=()=>renderResult(null);
 $('btnClear').onclick=()=>{ pushUndo(); for(const s of SLOT_IDS) if(!lockedSlots.has(s)) assign[s]=null; selSlot=null; renderAll(); renderHeroes(); };
-$('lexMode').onchange=()=>{ renderResult(null); renderAll(); };
+$('lexMode').onchange=()=>{ renderResult(null); renderAll(false); };
 $('searchName').oninput=e=>{ searchQ=e.target.value.trim().toLowerCase(); renderHeroes(); };
 $('onlyExcluded').onchange=renderHeroes;
 $('btnUndo').onclick=undo;
@@ -758,34 +1013,68 @@ $('btnFilterClear').onclick=()=>{ filterTags.clear(); filterUnits.clear(); $('on
 
 /* ================= persistence (localStorage) ================= */
 const LS_KEY='tlc-save-v1';
-let serverMode=false, saveTimer=null; // server mode: live read/write data/heroes_data.json, shared across browsers
-function save(){
-  const payload=JSON.stringify({
-    fmtVer:2, savedAt:Date.now(), heroes, heroSeq, assign, slotUnit, tagNames, lockedSlots:[...lockedSlots],
-  });
-  lastSavedAt=JSON.parse(payload).savedAt;
-  // synchronous local backup (no debounce): fallback source during server disconnect/restart races
-  let localOK=true;
-  try{ localStorage.setItem(LS_KEY,payload); }catch(e){ localOK=false; }
-  if(serverMode){
-    pendingPayload=payload;
-    clearTimeout(saveTimer);
-    saveTimer=setTimeout(flushSave,250);
-    return;
-  }
-  const el=$('saveStatus');
-  if(el) el.textContent=localOK?'':'⚠ 自动存档失败（浏览器禁用了本地存储）';
+let serverMode=false, saveTimer=null, writing=false, localOK=true;
+let temporarySeed=false;
+let pendingPayload=null, lastSavedAt=0, probeTimer=null, lastState=null;
+const API='/api/data';
+const sharedMode=location.protocol==='http:'||location.protocol==='https:';
+function backup(payload){
+  try{ localStorage.setItem(LS_KEY,payload); localOK=true; }
+  catch(e){ localOK=false; $('saveStatus').textContent='⚠ 浏览器本地备份失败'; }
 }
-let pendingPayload=null, retryTimer=null, lastSavedAt=0, probeTimer=null;
-const API=(location.protocol==='http:'||location.protocol==='https:')?'/api/data':'http://localhost:8642/api/data';
-function flushSave(){
-  if(!serverMode||!pendingPayload) return;
+function queueSave(payload){
+  pendingPayload=payload;
+  clearTimeout(saveTimer);
+  if(serverMode) saveTimer=setTimeout(flushSave,250);
+}
+function save(){
+  const state={fmtVer:2,heroes,heroSeq,assign,slotUnit,tagNames,lockedSlots:[...lockedSlots],plans};
+  const serialized=JSON.stringify(state);
+  if(serialized===lastState) return;
+  if(temporarySeed&&lastState!==null) state.offlineEdited=true;
+  lastState=serialized;
+  // A temporary offline seed must never outrank an existing server save.
+  lastSavedAt=temporarySeed?0:Math.max(Date.now(),lastSavedAt+1);
+  const payload=JSON.stringify({...state,savedAt:lastSavedAt});
+  backup(payload);
+  queueSave(payload);
+}
+function restoreSave(d,fromServer,local){
+  temporarySeed=sharedMode&&!serverMode&&d.savedAt===0;
+  // Capture the original before applySave migrates classes and repairs invalid slots.
+  lastState=JSON.stringify({fmtVer:d.fmtVer,heroes:d.heroes,heroSeq:d.heroSeq,assign:d.assign,
+    slotUnit:d.slotUnit,tagNames:d.tagNames,lockedSlots:d.lockedSlots||[],plans:d.plans||[]});
+  lastSavedAt=d.savedAt||0;
+  pendingPayload=null;
+  applySave(d);
+  const payload=JSON.stringify(d);
+  if(fromServer){
+    if(local?.savedAt===0&&local.offlineEdited){
+      try{ localStorage.setItem(LS_KEY+'-offline',JSON.stringify(local)); }catch(e){}
+    }
+    if(!local||JSON.stringify(local)!==payload) backup(payload);
+  }else if(serverMode&&d.savedAt===0) lastState=null;
+  else queueSave(payload);
+  save();
+}
+async function flushSave(){
+  if(!serverMode||!pendingPayload||writing) return;
   const body=pendingPayload;
-  fetch(API,{method:'POST',headers:{'Content-Type':'application/json'},body})
-    .then(r=>{ if(!r.ok) throw new Error(r.status); pendingPayload=null; clearTimeout(retryTimer);
-      const el=$('saveStatus'); if(el&&/^(⚠|✔ 已实时写入|🌐)/.test(el.textContent)) el.textContent=''; })
-    .catch(()=>{ const el=$('saveStatus'); if(el) el.textContent='⚠ 服务器断开：改动已存本地备份，自动重试中…';
-      clearTimeout(retryTimer); retryTimer=setTimeout(flushSave,3000); });
+  writing=true;
+  try{
+    const r=await fetch(API,{method:'POST',headers:{'Content-Type':'application/json'},body});
+    if(!r.ok) throw new Error(r.status);
+    if(pendingPayload===body) pendingPayload=null;
+    const el=$('saveStatus');
+    if(localOK&&/^(⚠|✔ 已实时写入|🌐)/.test(el.textContent)) el.textContent='';
+  }catch(e){
+    $('saveStatus').textContent=localOK?'⚠ 服务器断开：改动已存本地备份，自动重试中…':'⚠ 本地和服务器存档均失败，正在重试，请勿关闭页面';
+    clearTimeout(saveTimer);
+    saveTimer=setTimeout(flushSave,3000);
+    return;
+  }finally{ writing=false; }
+  // An edit may have arrived while the previous request was in flight.
+  if(pendingPayload) flushSave();
 }
 function startProbe(){
   if(probeTimer) return;
@@ -794,9 +1083,11 @@ function startProbe(){
       const r=await fetch(API,{cache:'no-store'}); if(!r.ok) return;
       const d=await r.json();
       clearInterval(probeTimer); probeTimer=null; serverMode=true;
-      if(d&&(d.savedAt||0)>lastSavedAt){ applySave(d); lastSavedAt=d.savedAt||0; renderHeroes(); renderAll();
+      if(d&&(!lastSavedAt||(d.savedAt||0)>lastSavedAt)){ restoreSave(d,true,pendingPayload?JSON.parse(pendingPayload):null); undoStack=[]; selSlot=null; renderHeroes(); renderAll(false);
         const el=$('saveStatus'); if(el) el.textContent='🌐 服务器已恢复：载入服务器较新数据'; }
-      else { flushSave(); const el=$('saveStatus'); if(el) el.textContent='🌐 服务器已恢复：本地改动回写'; }
+      else if(!d&&temporarySeed){ temporarySeed=false; lastState=null; save(); }
+      else if(!d||(d.savedAt||0)<lastSavedAt) flushSave();
+      else { pendingPayload=null; $('saveStatus').textContent=''; }
     }catch(e){}
   },4000);
 }
@@ -806,6 +1097,7 @@ window.addEventListener('pagehide',()=>{
 function applySave(d){
   if(!d||!Array.isArray(d.heroes)) return false;
   renderResult(null);
+  plans=Array.isArray(d.plans)?d.plans.filter(p=>typeof p?.name==='string'&&p.names&&p.units):[];
   // length-based safe migration of unit arrays (old 9 entries: idx7=assassin, idx8=flier -> new 8: idx7=flier)
   d.heroes.forEach(h=>{ if(Array.isArray(h.unit)&&h.unit.length===9) h.unit.splice(7,1); });
   heroes=d.heroes; heroSeq=d.heroSeq||heroes.reduce((m,h)=>Math.max(m,h.id),0)+1;
@@ -840,7 +1132,12 @@ function seed(){
 async function boot(){
   let local=null; try{ local=JSON.parse(localStorage.getItem(LS_KEY)); }catch(e){}
   let server=null;
-  try{ const r=await fetch(API,{cache:'no-store'}); if(r.ok) server=await r.json(); }catch(e){}
+  if(sharedMode){
+    try{ const r=await fetch(API,{cache:'no-store'}); if(r.ok){ server=await r.json(); serverMode=true; } }catch(e){}
+  }else{
+    $('archUpdate').disabled=true;
+    $('saveStatus').textContent='本地文件模式：仅保存在此浏览器，不同步到共享存档';
+  }
   const sT=(server&&server.savedAt)||0, lT=(local&&local.savedAt)||0;
   const pick=(server&&sT>=lT)?server:local;
   if(!pick||pick.heroes?.some(h=>!h.jobs?.length)){
@@ -848,19 +1145,18 @@ async function boot(){
     try{ await archLoad(); }catch(e){}
   }
   if(server||local){
-    applySave(pick); lastSavedAt=(pick&&pick.savedAt)||0;
-    serverMode=!!server||location.protocol!=='file:';
-    if(pick===local&&local){ pendingPayload=JSON.stringify(local); if(serverMode) flushSave(); }
-    const el0=$('saveStatus');
-    if(el0) el0.textContent=server?(pick===local?'🌐 已恢复本地较新备份并回写服务器':'🌐 实时共享模式：数据存于 heroes_data.json，所有浏览器同源同数据'):'⚠ 服务器未连接：先用本地备份，连上后自动回写';
+    if(sharedMode&&!serverMode) $('saveStatus').textContent=pick.savedAt===0?'⚠ 暂用默认英雄，重连后优先载入已有共享存档':'⚠ 服务器未连接：先用本地备份，恢复后同步';
+    restoreSave(pick,pick===server,local);
   } else {
-    seed(); serverMode=location.protocol!=='file:';
-    const el0=$('saveStatus'); if(el0) el0.textContent='⚠ 无服务器且无本地备份：注入种子数据';
+    seed();
+    temporarySeed=sharedMode&&!serverMode;
+    if(temporarySeed) $('saveStatus').textContent='⚠ 暂用默认英雄，重连后优先载入已有共享存档';
+    save();
   }
-  if(!server) startProbe();
+  if(sharedMode&&!serverMode) startProbe();
   try{ const ar=await fetch('assets/avatars/index.json',{cache:'no-store'}); if(ar.ok) AVA_INDEX=await ar.json(); }catch(e){}
   try{ const ir=await fetch('assets/icons/index.json',{cache:'no-store'}); if(ir.ok) ICON_INDEX=await ir.json(); }catch(e){}
-  renderFilterChips(); renderHeroes(); applyTheme(); renderAll();
+  renderFilterChips(); renderHeroes(); applyTheme(); renderAll(false);
 }
 boot();
 

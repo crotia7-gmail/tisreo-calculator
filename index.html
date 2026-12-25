@@ -19,6 +19,7 @@
     <div class="row" style="margin-bottom:8px">
       <div class="row" id="tabs"></div>
       <button id="btnOptimizeCircle" title="其他三阵不动，已上阵英雄不会被调走">优化本阵</button>
+      <span id="searchNotice" class="hint" role="status"></span>
     </div>
     <div id="board"><svg id="svg" viewBox="0 0 100 100" preserveAspectRatio="none"></svg></div>
     <div class="card" id="pickerCard" style="margin-top:10px">
@@ -27,6 +28,8 @@
     </div>
     <div class="row" style="margin-top:8px">
       <button id="btnOptimize" class="primary">⚡ 优化四阵</button>
+      <button id="btnStone">魔导石收益分析</button>
+      <button id="btnPlans" aria-expanded="false" aria-controls="plans">我的方案</button>
       <button id="btnClear">清空全部</button>
       <button id="btnUndo" title="Ctrl+Z">↩ 撤销</button>
       <span id="saveStatus" class="hint"></span>
@@ -34,6 +37,33 @@
     <div class="row hint" style="margin-top:6px">
       <span class="legend"><span>连线：<b style="color:var(--c0)">淡黄=0 条</b><b style="color:var(--c1)">深蓝=1 条</b><b style="color:var(--c2)">蓝=2 条</b><b style="color:var(--c3)">亮青=3 条</b></span></span>
     </div>
+    <section class="card" id="plans" hidden>
+      <h3 class="row">我的方案 <button class="mini" id="closePlans">收起</button></h3>
+      <div class="hint">保存四阵英雄和阵位兵种。各方案共用当前英雄池和锁定设置，加成随星级更新。切换前可先保存当前摆法。</div>
+      <form class="row" id="planForm">
+        <input type="text" id="planName" aria-label="方案名称" placeholder="方案名称，例如：日常采集" maxlength="30" required>
+        <select id="planSource" aria-label="保存内容"><option value="current">当前摆法</option><option value="suggestion" disabled>优化建议</option></select>
+        <button class="primary" type="submit">保存方案</button>
+        <span class="hint" role="status" id="planStatus"></span>
+      </form>
+      <div class="resultTable">
+        <table><thead><tr><th>方案</th><th>综合</th><th>木工</th><th>铸铁</th><th>采石</th><th>三坊合计</th><th>操作</th></tr></thead>
+          <tbody id="planRows"></tbody>
+        </table>
+      </div>
+      <div id="planCompare" class="resultTable"></div>
+    </section>
+    <section class="card" id="stoneAnalysis" hidden>
+      <h3 class="row">魔导石收益分析 <span id="stoneSource"></span><button class="mini" id="closeStone">收起</button></h3>
+      <div class="hint">对照游戏中尚未精通的兵种，查看换人代价。每行只换一人，替补按英雄池勾选的兵种筛选，可能重复，不能直接合并。</div>
+      <div class="hint">按三坊合计损失从高到低排列，单位为百分点。综合阵影响三坊，按 3 倍计。无替补时按空位计算。</div>
+      <div class="row resultSummary"><b id="stoneSummary"></b><label><input type="checkbox" id="stoneFree"> 只看无损替换</label></div>
+      <div class="resultTable">
+        <table><thead><tr><th>阵位</th><th>英雄</th><th>所需兵种</th><th>最佳替补</th><th>本阵变化</th><th>三坊合计变化</th></tr></thead>
+          <tbody id="stoneRows"></tbody>
+        </table>
+      </div>
+    </section>
     <div class="card" id="result" style="margin-top:10px;display:none">
       <h3><span id="resultTitle">四阵摆放建议</span> <button id="btnApply" style="float:right;padding:2px 10px">应用</button><button id="btnBack" style="float:right;padding:2px 10px;margin-right:6px">回到当前</button></h3>
       <div id="resultBody"></div>
@@ -50,6 +80,14 @@
     </div>
   </div>
 </main>
+<div id="searchProgress" class="card" hidden>
+  <div class="row">
+    <b id="searchScope" role="status"></b>
+    <span id="searchTime" class="hint"></span>
+    <button id="cancelSearch">取消计算</button>
+  </div>
+  <progress id="searchBar" max="100" value="0" aria-label="预计计算进度"></progress>
+</div>
 <div id="poolMask">
   <div id="poolDlg">
     <h3>英雄池（全局共享）

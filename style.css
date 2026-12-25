@@ -173,6 +173,26 @@
   .resultTable .changed td:first-child{box-shadow:inset 2px 0 var(--cyan)}
   .resultTable .changed td:nth-child(5){font-weight:600}
   .resultTable .onlyChanges .unchanged{display:none}
+  #stoneAnalysis{margin-top:10px;scroll-margin-top:12px}
+  #plans{margin-top:10px;scroll-margin-top:12px}
+  #plans[hidden]{display:none}
+  #closePlans{margin-left:auto}
+  #planForm{margin:10px 0}
+  #planName{width:210px}
+  #planRows td:first-child{max-width:160px;white-space:normal;overflow-wrap:anywhere}
+  #planRows tr:first-child{color:var(--cyan)}
+  #planRows button{padding:3px 6px;margin-right:4px}
+  #planRows .conflict{color:var(--red);white-space:normal}
+  #planCompare{margin-top:10px}
+  #stoneAnalysis[hidden]{display:none}
+  #stoneSource{color:var(--text);font-weight:400}
+  #closeStone{margin-left:auto}
+  #stoneRows td:nth-last-child(-n+2),#stoneAnalysis th:nth-last-child(-n+2){text-align:right;font-variant-numeric:tabular-nums}
+  #searchProgress{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:35;width:min(420px,calc(100vw - 32px));padding:12px 16px;background:color-mix(in srgb,var(--panel),transparent 8%)}
+  #searchProgress[hidden]{display:none}
+  #searchTime{font-variant-numeric:tabular-nums}
+  #cancelSearch{margin-left:auto}
+  #searchBar{display:block;width:100%;height:7px;margin-top:9px;accent-color:var(--cyan)}
   .del{color:var(--red);cursor:pointer;margin-left:auto}
   #poolMask{position:fixed;inset:0;background:color-mix(in srgb,var(--bg),transparent 55%);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);display:none;align-items:center;justify-content:center;z-index:40}
   #archMask{position:fixed;inset:0;background:color-mix(in srgb,var(--bg),transparent 55%);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);display:none;align-items:center;justify-content:center;z-index:45}
