@@ -6,13 +6,13 @@ The application is a four-file frontend (markup, stylesheet, game-model constant
 
 ## Screenshots
 
-| Board and contract lines | Candidate picker (change in circle bonus) |
+| Four-circle bonuses and locked slots | Hero pool and temporary exclusions |
 | --- | --- |
-| ![Board](docs/shots/board.jpg) | ![Picker](docs/shots/picker.jpg) |
-| Single-circle preview (Wood) | Hero pool (inline editing) |
-| ![Wood circle result](docs/shots/results.jpg) | ![Pool](docs/shots/pool.jpg) |
-| Adding heroes (search + filters) | Light theme |
-| ![Add](docs/shots/add.jpg) | ![Light](docs/shots/light.jpg) |
+| ![Composite circle with two locked slots](docs/shots/board.jpg) | ![Hero pool with two temporarily disabled heroes](docs/shots/pool.jpg) |
+| **Background search and cancellation** | **Placement changes and bonus gains** |
+| ![Wood circle search with estimated time remaining and a cancel button](docs/shots/progress.jpg) | ![Current and suggested heroes for the Wood circle](docs/shots/results.jpg) |
+| **Magic Stone analysis** | **Saved layout comparison** |
+| ![Best substitutes and the bonus change for each slot](docs/shots/stones.jpg) | ![Two saved layouts and their slot differences](docs/shots/plans.jpg) |
 
 ## Running
 
