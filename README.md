@@ -8,9 +8,9 @@ The application is a four-file frontend (markup, stylesheet, game-model constant
 
 | Four-circle bonuses and locked slots | Hero pool and temporary exclusions |
 | --- | --- |
-| ![Composite circle with two locked slots](docs/shots/board.jpg) | ![Hero pool with two temporarily disabled heroes](docs/shots/pool.jpg) |
+| ![Composite circle with two locked slots](docs/shots/locked-slots.jpg) | ![Hero pool with two temporarily disabled heroes](docs/shots/hero-exclusions.jpg) |
 | **Background search and cancellation** | **Placement changes and bonus gains** |
-| ![Wood circle search with estimated time remaining and a cancel button](docs/shots/progress.jpg) | ![Current and suggested heroes for the Wood circle](docs/shots/results.jpg) |
+| ![Wood circle search with estimated time remaining and a cancel button](docs/shots/progress.jpg) | ![Current and suggested heroes for the Wood circle](docs/shots/placement-changes.jpg) |
 | **Magic Stone analysis** | **Saved layout comparison** |
 | ![Best substitutes and the bonus change for each slot](docs/shots/stones.jpg) | ![Two saved layouts and their slot differences](docs/shots/plans.jpg) |
 
