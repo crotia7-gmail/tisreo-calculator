@@ -198,6 +198,10 @@
   #archMask{position:fixed;inset:0;background:color-mix(in srgb,var(--bg),transparent 55%);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);display:none;align-items:center;justify-content:center;z-index:45}
   #archDlg{width:min(980px,94vw);max-height:88vh;display:flex;flex-direction:column;background:color-mix(in srgb,var(--panel),transparent 30%);border:1px solid var(--line);border-radius:22px;padding:16px;backdrop-filter:blur(40px) saturate(180%);-webkit-backdrop-filter:blur(40px) saturate(180%)}
   #archDlg h3{margin:0 0 10px;font-size:15px;color:var(--gold)}
+  #archDlg.manual > .row, #archDlg.manual > #archGrid{display:none}
+  #manualHero{overflow:auto}
+  #manualHero fieldset{margin:12px 0;border:1px solid var(--line);border-radius:10px}
+  #manualHero .row{flex-wrap:wrap;gap:10px}
   #archGrid{overflow:auto;flex:1;display:grid;grid-template-columns:repeat(auto-fill,minmax(252px,1fr));gap:8px;min-height:120px;align-content:start}
   .archCard{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px;border:1px solid var(--line);border-radius:14px;background:color-mix(in srgb,var(--panel2),transparent 35%);position:relative}
   .archCard.inpool{opacity:.55}

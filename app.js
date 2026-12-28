@@ -782,20 +782,47 @@ async function archLoad(){
 }
 function openArchDlg(src){
   showMask('archMask',src);
-  archLoad().then(renderArch).catch(()=>{ $('archGrid').innerHTML=''; $('archMsg').textContent='英雄数据文件缺失（仅本地服务器模式可用，分享版不带）。'; });
+  $('archMsg').textContent='';
+  archLoad().then(renderArch,()=>{
+    $('archDlg').classList.add('manual');
+    $('manualHero').hidden=false;
+    $('archCount').textContent='手动录入';
+  });
 }
 function updArchSel(){ $('archAddSel').innerHTML=SVG.plus+' 添加勾选 ('+archSel.size+')'; }
 function archDropped(h){ return (h.troops||[]).filter(t=>!UNITS.some(u=>u.n===(UNIT_ALIAS[t]||t))); }
-function addArchHero(h,stars){
+for(const [id,options] of [['manualCamps',TAG_NAMES],['manualUnits',UNITS.map(u=>u.n)]]){
+  for(const value of options){
+    const label=document.createElement('label'), input=document.createElement('input');
+    input.type='checkbox'; input.name=id; input.value=value;
+    label.append(input,value); $(id).appendChild(label);
+  }
+}
+$('manualHero').onsubmit=e=>{
+  e.preventDefault();
+  const form=e.currentTarget, data=new FormData(form);
+  const name=data.get('heroName').trim(), camps=data.getAll('manualCamps'), troops=data.getAll('manualUnits');
+  const msg=$('archMsg');
+  if(!name){ msg.textContent='请输入英雄名'; return; }
+  if(!camps.length||!troops.length){ msg.textContent='请至少选择一个阵营和一个兵种'; return; }
+  if(!addArchHero({name,camps:camps.join(','),troops},Number(data.get('stars')))){
+    msg.textContent='该英雄已在池中'; return;
+  }
+  renderHeroes(); renderAll(); form.reset();
+  msg.textContent='已添加 '+name;
+};
+function addArchHero(h,stars,recordUndo=true){
   if(heroes.some(x=>x.name===h.name)) return false;
   const unit=archUnits(h.troops);
   if(!unit.some(Boolean)) return false; // dragon/assassin/navy only: no circle requires them, import blocked
-  pushUndo();
+  if(recordUndo) pushUndo();
   heroes.push({id:heroSeq++,name:h.name,stars,tags:archTags(h.camps),unit,dropped:archDropped(h),seq:h.sort_order,jobs:enabledJobs(unit)});
   return true;
 }
 function renderArch(){
   if(!archData) return;
+  $('archDlg').classList.remove('manual');
+  $('manualHero').hidden=true;
   $('archCount').textContent=`共 ${archData.heroes.length} 英雄`;
   const cb=$('archCamps'); cb.innerHTML='';
   TAG_NAMES.forEach((n,i)=>{
@@ -854,7 +881,13 @@ $('archHideIn').onchange=()=>renderArch();
 $('archFilterClear').onclick=()=>{ archCampsSel.clear(); archUnitsSel.clear(); $('archSearch').value=''; renderArch(); };
 $('archAddSel').onclick=()=>{
   let n=0;
-  for(const pk of [...archSel]){ const h=archData.heroes.find(x=>x.pkey===pk); if(h&&addArchHero(h,archStars[pk]!=null?archStars[pk]:3)) n++; }
+  if(!archData) return;
+  const byKey=new Map(archData.heroes.map(h=>[h.pkey,h]));
+  for(const pk of archSel){
+    const h=byKey.get(pk);
+    // Only the first successful addition snapshots the pre-batch state.
+    if(h&&addArchHero(h,archStars[pk]??3,n===0)) n++;
+  }
   archSel.clear();
   renderHeroes(); renderAll(); renderArch();
   const el=$('saveStatus'); if(el) el.textContent='✔ 批量添加 '+n+' 英雄 '+new Date().toLocaleTimeString();

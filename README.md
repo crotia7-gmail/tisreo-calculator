@@ -30,6 +30,8 @@ On Windows PowerShell with a restrictive execution policy, invoke `npm.cmd` inst
 
 New saves start with an empty hero pool. Open **英雄池** and select **添加英雄** to add your heroes. Upgrading preserves the heroes in your existing save.
 
+Without a local catalogue, **添加英雄** opens a manual entry form. For the searchable catalogue, copy only `data/shaiyou_archive.json` from the Windows release into the local `data/` directory and reopen the dialog. Undo removes a whole batch in one step.
+
 ## Optimizing placements
 
 - **Optimize current circle (`优化本阵`)**: select a circle and click the button beside its tab. Heroes assigned to the other three circles stay in place and are unavailable to this search. The preview shows only the selected circle and its bonus change.

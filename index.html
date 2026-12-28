@@ -127,6 +127,16 @@
     <div class="row" style="margin-bottom:2px"><span class="hint">兵种过滤（可多选·满足其一）</span></div>
     <div class="row" id="archUnits" style="margin-bottom:6px"></div>
     <div id="archGrid"></div>
+    <form id="manualHero" hidden>
+      <p>未能加载图鉴，可手动录入英雄。使用本地服务器时，也可以将发布包中的 shaiyou_archive.json 放入 data/ 后重新打开。</p>
+      <div class="row">
+        <label>英雄名 <input name="heroName" type="text" maxlength="40" required></label>
+        <label>星级 <input name="stars" type="number" min="0" max="6" value="3" required></label>
+      </div>
+      <fieldset><legend>阵营（可多选）</legend><div id="manualCamps" class="row"></div></fieldset>
+      <fieldset><legend>兵种（可多选）</legend><div id="manualUnits" class="row"></div></fieldset>
+      <button type="submit" class="primary">添加英雄</button>
+    </form>
     <div class="hint" id="archMsg" style="margin-top:6px"></div>
   </div>
 </div>
