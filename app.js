@@ -1,5 +1,5 @@
 // Application logic: state, scoring, optimizer, rendering, dialogs, persistence, archive, themes.
-/* global UNITS, TAG_NAMES, TAG_ICONS, CIRCLES, SLOT_IDS, SLOT_CIRCLE, UNIT_ALIAS, campIdx, unitIdx, SEED_HEROES */
+/* global UNITS, TAG_NAMES, TAG_ICONS, CIRCLES, SLOT_IDS, SLOT_CIRCLE, UNIT_ALIAS, campIdx, unitIdx */
 /* ================= state ================= */
 let tagNames = [...TAG_NAMES];
 let heroes = [];   // {id,name,stars,tags:[bool×12],unit:[bool×9]}
@@ -1014,7 +1014,7 @@ $('btnFilterClear').onclick=()=>{ filterTags.clear(); filterUnits.clear(); $('on
 /* ================= persistence (localStorage) ================= */
 const LS_KEY='tlc-save-v1';
 let serverMode=false, saveTimer=null, writing=false, localOK=true;
-let temporarySeed=false;
+let temporaryPool=false;
 let pendingPayload=null, lastSavedAt=0, probeTimer=null, lastState=null;
 const API='/api/data';
 const sharedMode=location.protocol==='http:'||location.protocol==='https:';
@@ -1031,16 +1031,16 @@ function save(){
   const state={fmtVer:2,heroes,heroSeq,assign,slotUnit,tagNames,lockedSlots:[...lockedSlots],plans};
   const serialized=JSON.stringify(state);
   if(serialized===lastState) return;
-  if(temporarySeed&&lastState!==null) state.offlineEdited=true;
+  if(temporaryPool&&lastState!==null) state.offlineEdited=true;
   lastState=serialized;
-  // A temporary offline seed must never outrank an existing server save.
-  lastSavedAt=temporarySeed?0:Math.max(Date.now(),lastSavedAt+1);
+  // A temporary offline pool must never outrank an existing server save.
+  lastSavedAt=temporaryPool?0:Math.max(Date.now(),lastSavedAt+1);
   const payload=JSON.stringify({...state,savedAt:lastSavedAt});
   backup(payload);
   queueSave(payload);
 }
 function restoreSave(d,fromServer,local){
-  temporarySeed=sharedMode&&!serverMode&&d.savedAt===0;
+  temporaryPool=sharedMode&&!serverMode&&d.savedAt===0;
   // Capture the original before applySave migrates classes and repairs invalid slots.
   lastState=JSON.stringify({fmtVer:d.fmtVer,heroes:d.heroes,heroSeq:d.heroSeq,assign:d.assign,
     slotUnit:d.slotUnit,tagNames:d.tagNames,lockedSlots:d.lockedSlots||[],plans:d.plans||[]});
@@ -1085,7 +1085,7 @@ function startProbe(){
       clearInterval(probeTimer); probeTimer=null; serverMode=true;
       if(d&&(!lastSavedAt||(d.savedAt||0)>lastSavedAt)){ restoreSave(d,true,pendingPayload?JSON.parse(pendingPayload):null); undoStack=[]; selSlot=null; renderHeroes(); renderAll(false);
         const el=$('saveStatus'); if(el) el.textContent='🌐 服务器已恢复：载入服务器较新数据'; }
-      else if(!d&&temporarySeed){ temporarySeed=false; lastState=null; save(); }
+      else if(!d&&temporaryPool){ temporaryPool=false; lastState=null; save(); }
       else if(!d||(d.savedAt||0)<lastSavedAt) flushSave();
       else { pendingPayload=null; $('saveStatus').textContent=''; }
     }catch(e){}
@@ -1119,16 +1119,6 @@ function applySave(d){
   return true;
 }
 
-function seed(){
-  SEED_HEROES.forEach(h=>{
-    if(heroes.some(x=>x.name===h.name)) return; // no duplicate names
-    const tags=Array(12).fill(false); h.tags.forEach(t=>{const i=campIdx(t); if(i>=0)tags[i]=true;});
-    const unit=Array(UNITS.length).fill(false); h.unit.forEach(u=>{const i=unitIdx(u); if(i>=0)unit[i]=true;});
-    heroes.push({id:heroSeq++,name:h.name,stars:h.stars,tags,unit});
-  });
-  fillMissingJobs();
-}
-
 async function boot(){
   let local=null; try{ local=JSON.parse(localStorage.getItem(LS_KEY)); }catch(e){}
   let server=null;
@@ -1145,12 +1135,11 @@ async function boot(){
     try{ await archLoad(); }catch(e){}
   }
   if(server||local){
-    if(sharedMode&&!serverMode) $('saveStatus').textContent=pick.savedAt===0?'⚠ 暂用默认英雄，重连后优先载入已有共享存档':'⚠ 服务器未连接：先用本地备份，恢复后同步';
+    if(sharedMode&&!serverMode) $('saveStatus').textContent=pick.savedAt===0?'⚠ 暂用本地英雄池，重连后优先载入已有共享存档':'⚠ 服务器未连接：先用本地备份，恢复后同步';
     restoreSave(pick,pick===server,local);
   } else {
-    seed();
-    temporarySeed=sharedMode&&!serverMode;
-    if(temporarySeed) $('saveStatus').textContent='⚠ 暂用默认英雄，重连后优先载入已有共享存档';
+    temporaryPool=sharedMode&&!serverMode;
+    if(temporaryPool) $('saveStatus').textContent='⚠ 暂用本地英雄池，重连后优先载入已有共享存档';
     save();
   }
   if(sharedMode&&!serverMode) startProbe();

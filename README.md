@@ -28,6 +28,8 @@ This starts the server if needed and opens the browser. `npm run autostart` inst
 
 On Windows PowerShell with a restrictive execution policy, invoke `npm.cmd` instead of `npm`.
 
+New saves start with an empty hero pool. Open **英雄池** and select **添加英雄** to add your heroes. Upgrading preserves the heroes in your existing save.
+
 ## Optimizing placements
 
 - **Optimize current circle (`优化本阵`)**: select a circle and click the button beside its tab. Heroes assigned to the other three circles stay in place and are unavailable to this search. The preview shows only the selected circle and its bonus change.
@@ -60,7 +62,7 @@ Search runs in a background worker. **Cancel (`取消计算`)** stops it without
 
     index.html      markup only
     style.css       stylesheet
-    model.js        game constants, icon fallbacks, seed data
+    model.js        game constants, icon fallbacks
     app.js          state, optimizer, rendering, dialogs, persistence
     server.js       local server, watchdog, pack codec, catalogue refresh
     build-exe.js    client package build (Node SEA)
