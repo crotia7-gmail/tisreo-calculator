@@ -88,7 +88,11 @@
   .units{gap:2px}
   .unitTgl{padding:1px 3px;border-radius:6px;border:1px solid transparent;background:transparent;box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none;cursor:pointer;display:inline-flex;align-items:center}
   .unitTgl:hover{background:color-mix(in srgb,var(--panel2),transparent 20%)}
-  .unitTgl.off{opacity:.3;filter:grayscale(.8)}
+  .unitTgl.off .icn{opacity:.3;filter:grayscale(.8)}
+  .unitTgl .icn{pointer-events:none}
+  .spMark{display:inline-block;margin:0 2px;padding:0 2px;color:var(--gold);border:1px solid currentColor;border-radius:4px;font-size:10px;font-weight:700;line-height:13px;vertical-align:middle}
+  .unitTgl.on .spMark{background:var(--gold);color:var(--panel);border-color:var(--gold)}
+  .unitTgl .spMark{pointer-events:none}
   .unitTgl.on{border-color:color-mix(in srgb,var(--chip-on-border),transparent 40%)}
   .dropTag{font-size:10px;color:var(--dim);opacity:.65;border:1px dashed var(--line);border-radius:4px;padding:0 3px;white-space:nowrap}
   .archCard.nouse{opacity:.55}
@@ -166,8 +170,14 @@
   .resultBonuses{gap:4px 16px;font-variant-numeric:tabular-nums}
   .resultBonuses>span{white-space:nowrap}
   .resultSummary{margin:10px 0 6px}
+  .jobNeeds{color:var(--gold);font-weight:600}
+  td .jobNeeds{margin-left:4px;font-size:12px}
   .resultSummary label{margin-left:auto;cursor:pointer}
   .resultTable{overflow-x:auto}
+  #saveHistory{margin-top:12px;border-top:1px solid var(--line);padding-top:10px}
+  #saveHistory summary{cursor:pointer;color:var(--gold);font-size:13px}
+  #syncWarning{color:var(--red);padding:8px 0}
+  #backupList{max-width:100%}
   .resultTable td,.resultTable th{white-space:nowrap;padding:6px}
   .resultTable .changed{background:color-mix(in srgb,var(--cyan),transparent 91%)}
   .resultTable .changed td:first-child{box-shadow:inset 2px 0 var(--cyan)}
@@ -185,8 +195,6 @@
   #planRows .conflict{color:var(--red);white-space:normal}
   #planCompare{margin-top:10px}
   #stoneAnalysis[hidden]{display:none}
-  #stoneSource{color:var(--text);font-weight:400}
-  #closeStone{margin-left:auto}
   #stoneRows td:nth-last-child(-n+2),#stoneAnalysis th:nth-last-child(-n+2){text-align:right;font-variant-numeric:tabular-nums}
   #searchProgress{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:35;width:min(420px,calc(100vw - 32px));padding:12px 16px;background:color-mix(in srgb,var(--panel),transparent 8%)}
   #searchProgress[hidden]{display:none}

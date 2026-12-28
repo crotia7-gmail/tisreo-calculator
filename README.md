@@ -1,24 +1,24 @@
 # Tisreo Contract Placement Calculator
 
-A placement optimizer for the four contract circles of the Floating Realm in Langrisser Mobile (the Composite circle and the Wood, Iron and Stone workshop circles). Optimize all four circles together or work through them one at a time. Each hero can occupy only one slot across all four circles. Adjacent heroes form one contract line for each faction they share.
+A placement optimizer for the four contract circles of the Floating Realm in Langrisser Mobile (the Composite circle and the Wood, Stone and Iron workshop circles). Optimize all four circles together or work through them one at a time. Each hero can occupy only one slot across all four circles. Adjacent heroes form one contract line for each faction they share.
 
 The application is a four-file frontend (markup, stylesheet, game-model constants, application logic) served by a small Node server that also persists a shared save. A packaged build embeds the Node runtime, so end users run one executable without installing anything.
 
 ## Screenshots
 
-| Four-circle bonuses and locked slots | Hero pool and temporary exclusions |
+| Four-circle bonuses and locked slots | Hero pool and SP-exclusive classes |
 | --- | --- |
-| ![Composite circle with two locked slots](docs/shots/locked-slots.jpg) | ![Hero pool with two temporarily disabled heroes](docs/shots/hero-exclusions.jpg) |
-| **Background search and cancellation** | **Placement changes and bonus gains** |
-| ![Wood circle search with estimated time remaining and a cancel button](docs/shots/progress.jpg) | ![Current and suggested heroes for the Wood circle](docs/shots/placement-changes.jpg) |
-| **Magic Stone analysis** | **Saved layout comparison** |
-| ![Best substitutes and the bonus change for each slot](docs/shots/stones.jpg) | ![Two saved layouts and their slot differences](docs/shots/plans.jpg) |
+| ![Composite circle with two locked slots](docs/shots/board-120.jpg) | ![Hero pool with SP class toggles](docs/shots/pool-120.jpg) |
+| **Class simulation** | **Magic Stone analysis** |
+| ![Suggested placements and required classes](docs/shots/simulation-120.jpg) | ![Individual replacement costs and joint selection](docs/shots/stones-120.jpg) |
+| **Joint replacements** | **Saved layouts and automatic backups** |
+| ![Distinct substitutes and combined bonus changes](docs/shots/joint-120.jpg) | ![Saved placements and restore controls](docs/shots/backups-120.jpg) |
 
 ## Running
 
 On Windows, download `release.zip` from [GitHub Releases](https://github.com/crotia7-gmail/tisreo-calculator/releases/latest) or [Gitee Releases](https://gitee.com/crotia/tisreo-calculator/releases). Extract the ZIP and double-click `tisreo.exe`. The browser opens at http://localhost:8642.
 
-To upgrade, close the calculator tabs, stop the old `tisreo.exe` processes, and back up `data/heroes_data.json`. Extract the new ZIP into a fresh directory, copy the save into its `data/` folder, and run the new executable. Version 1.1.0 includes server changes, so replace the executable as well as the frontend files.
+To upgrade, close the calculator tabs, stop the old `tisreo.exe` processes, and back up `data/heroes_data.json`. Extract the new ZIP into a fresh directory, copy the save and any `data/backups/` history into the corresponding locations, and run the new executable. Version 1.2.0 changes how the browser and server synchronize saves, so replace the executable and frontend together.
 
 From source (Node 18 or later, no other dependencies):
 
@@ -47,16 +47,22 @@ The results table compares current and suggested heroes side by side. **Show cha
 
 Search runs in a background worker. **Cancel (`取消计算`)** stops it without applying changes. Editing a placement, hero or optimization objective also cancels the active search. Evaluation counts include repeated layouts.
 
-**Magic Stone analysis (`魔导石收益分析`)** finds the best available substitute for each unlocked, occupied slot in the current or suggested layout. Each row is independent: all other slots stay fixed, so two rows may suggest the same hero. Changes are in percentage points. The three-workshop total counts Composite changes three times. If no substitute qualifies, the comparison uses an empty slot.
+**Magic Stone analysis (`魔导石收益分析`)** appears below an optimization result only when it uses unchecked classes. **当前练度** uses enabled classes only. **普通职业全开** simulates all ordinary classes and keeps enabled SP classes. **全职业含 SP** also simulates unchecked SP-exclusive classes. Each row compares one substitution against the same suggestion in percentage points. Select several rows and choose **联合替换** to search for distinct substitutes from the actual pool while keeping other slots fixed. The three-workshop total counts Composite changes three times. Unfilled slots count as empty.
 
 **My layouts (`我的方案`)** saves named four-circle layouts and slot requirements. Save the current placement or an unapplied suggestion, then compare bonuses and changed slots before switching. Layouts share the current hero pool, class settings and locks. Resolve any conflicts shown in the table before switching.
+
+**Automatic backups**: The local server keeps the last 20 replaced saves in `data/backups/`. Open **我的方案 → 自动存档备份** to restore a complete save, including heroes, class selections, placements, locks and layouts. Restoring also backs up the current save. Refresh other open tabs before editing. Direct `file://` mode has no server history.
+
+The server rejects edits based on an older save. If a conflict is reported, refresh the page to load the latest shared state. The browser tries to keep the rejected edit under `tlc-save-v1-conflict` in local storage. If the main save is unreadable, normal writes pause. Restoring a valid history entry preserves the damaged file as `data/damaged-<timestamp>.json`.
+
+Newly available classes from catalogue updates are added to existing heroes without enabling them or changing existing class selections.
 
 ## Behavior
 
 - 28 slots across four circles; a hero occupies at most one slot in total.
 - Bonuses: +0.1% per star, +0.5% per contract line; the Composite circle's bonus also applies to the three workshops.
-- The optimizer combines multi-start hill climbing with simulated annealing under a 1.2, 4, or 12 second search budget. Single-circle search targets that circle's own bonus. Four-circle search prioritizes the Composite circle by default; turning that preference off scores `3 × Composite + Wood + Iron + Stone`.
-- The hero pool supports inline star and class editing (classes limited to each hero's job tree), search, faction and class filters, and an undo stack (Ctrl+Z).
+- The optimizer combines multi-start hill climbing with simulated annealing under a 1.2, 4, or 12 second search budget. Single-circle search targets that circle's own bonus. Four-circle search prioritizes the Composite circle by default; turning that preference off scores `3 × Composite + Wood + Stone + Iron`. Ties favor fewer changed slots.
+- Edit stars (1–6) and classes in the hero pool. Catalogue imports start with SP-exclusive classes off. Clearing all classes keeps the hero in the pool for simulations. Use Ctrl+Z to undo changes.
 - Heroes are added from a bundled catalogue of 277 entries with faction/class filters and batch selection; a refresh button pulls catalogue updates from the source API when a credential file is present.
 - Saves are shared: every browser on the same address reads and writes the same save, with reconnect and backup handling.
 
@@ -97,7 +103,7 @@ Only the frontend files, supported assets and the catalogue route are served as 
 
 ## Data and licensing
 
-Personal data (save, credential, scraped catalogue) lives in `data/` and is excluded from the repository and from shares. The asset pack contains game imagery and Apple fonts for personal use only and must not be redistributed; keeping the repository private is recommended. Source code is MIT licensed (see `LICENSE`); assets, fonts and data are excluded from that grant.
+Personal data lives in `data/` and is excluded from the repository. Builds stage and verify a clean set of package files. Only the catalogue snapshot is included from `data/`. A previous release containing extra files such as saves or backups is preserved under `data/previous-release-<timestamp>/`. Package only the new `release/` directory before running it. The asset pack contains game imagery and Apple fonts for personal use only and must not be redistributed; keeping the repository private is recommended. Source code is MIT licensed (see `LICENSE`); assets, fonts and data are excluded from that grant.
 
 ## Development
 

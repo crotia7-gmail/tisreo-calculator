@@ -17,6 +17,11 @@ const TAG_NAMES = ['主角光环','光辉军团','光之起源','帝国之辉','
 /* names aligned with the assistant archive (2026-12): full camp names, holy->monk; legacy short names kept via aliases */
 const CAMP_ALIAS={'主角':'主角光环','光辉':'光辉军团','起源':'光之起源','帝国':'帝国之辉','黑暗':'黑暗轮回','公主':'公主联盟','战略':'战略大师','流星':'流星直击','传说':'传说彼端','时空':'时空枢纽','超凡':'超凡领域','转生':'梦幻转生'};
 const UNIT_ALIAS={'圣职':'僧侣'};
+/* exported SP_ONLY */
+// Fallback for older catalogues and offline saves.
+const SP_ONLY=new Map(Object.entries({
+  艾梅达:'法师',艾尔文:'骑兵',雪莉:'僧侣',路因:'枪兵',兰芳特:'飞兵',欧米伽:'步兵',
+}));
 const campIdx=t=>{let i=TAG_NAMES.indexOf(t);if(i<0)i=TAG_NAMES.indexOf(CAMP_ALIAS[t]||'');if(i<0)i=TAG_NAMES.findIndex(s=>t.includes(s)||s.includes(t));return i;};
 const unitIdx=t=>{let i=UNITS.findIndex(x=>x.n===t);if(i<0)i=UNITS.findIndex(x=>x.n===(UNIT_ALIAS[t]||''));return i;};
 const TAG_ICONS=[
@@ -34,7 +39,7 @@ const TAG_ICONS=[
   '<path d="M12 7.5l4.5 4.5-4.5 4.5-4.5-4.5z" fill="#5b8bd0"/><path d="M7.5 12L3.5 8v8zM16.5 12l4-4v8z" fill="#d05555"/>',
 ];
 const CIRCLES=[
-  { id:0, name:'综合之契（木·铁·石）', short:'综合',
+  { id:0, name:'综合之契（木·石·铁）', short:'综合',
     slots:['A1','A2','A3','B1','B2','B3','C1','C2','C3','C4'],
     pos:{ A1:{x:17,y:16},A2:{x:50,y:16},A3:{x:83,y:16},B1:{x:27,y:48},B2:{x:50,y:48},B3:{x:73,y:48},C1:{x:12,y:80},C2:{x:37,y:80},C3:{x:63,y:80},C4:{x:88,y:80} },
     edges:['A1|A2','A2|A3','A1|B1','A2|B1','A2|B2','A2|B3','A3|B3','B1|B2','B2|B3','B1|C1','B1|C2','B2|C2','B2|C3','B3|C3','B3|C4','C1|C2','C2|C3','C3|C4'],
@@ -44,16 +49,16 @@ const CIRCLES=[
     pos:{ W1:{x:18,y:16},W2:{x:50,y:16},W3:{x:82,y:16},W4:{x:34,y:48},W5:{x:66,y:48},W6:{x:50,y:80} },
     edges:['W1|W2','W2|W3','W1|W4','W2|W4','W2|W5','W3|W5','W4|W5','W4|W6','W5|W6'],
     unitDef:{W1:U_PRIEST,W2:U_PRIEST,W3:U_PRIEST,W4:U_MAGE,W5:U_MAGE,W6:U_CAV} },
-  { id:2, name:'铸铁工地之契', short:'铸铁',
-    slots:['I1','I2','I3','I4','I5','I6'],
-    pos:{ I1:{x:50,y:16},I2:{x:33,y:48},I3:{x:67,y:48},I4:{x:16,y:80},I5:{x:50,y:80},I6:{x:84,y:80} },
-    edges:['I1|I2','I1|I3','I2|I3','I2|I4','I2|I5','I3|I5','I3|I6','I4|I5','I5|I6'],
-    unitDef:{I1:U_FLY,I2:U_INF,I3:U_INF,I4:U_MONSTER,I5:U_MONSTER,I6:U_MONSTER} },
-  { id:3, name:'采石工厂之契', short:'采石',
+  { id:2, name:'采石工厂之契', short:'采石',
     slots:['S1','S2','S3','S4','S5','S6'],
     pos:{ S1:{x:20,y:16},S2:{x:80,y:16},S3:{x:36,y:48},S4:{x:64,y:48},S5:{x:20,y:80},S6:{x:80,y:80} },
     edges:['S1|S2','S1|S3','S1|S5','S2|S4','S2|S6','S3|S4','S3|S5','S4|S6','S5|S6'],
     unitDef:{S1:U_CAV,S2:U_CAV,S3:U_ARCH,S4:U_ARCH,S5:U_LANCE,S6:U_LANCE} },
+  { id:3, name:'铸铁工地之契', short:'铸铁',
+    slots:['I1','I2','I3','I4','I5','I6'],
+    pos:{ I1:{x:50,y:16},I2:{x:33,y:48},I3:{x:67,y:48},I4:{x:16,y:80},I5:{x:50,y:80},I6:{x:84,y:80} },
+    edges:['I1|I2','I1|I3','I2|I3','I2|I4','I2|I5','I3|I5','I3|I6','I4|I5','I5|I6'],
+    unitDef:{I1:U_FLY,I2:U_INF,I3:U_INF,I4:U_MONSTER,I5:U_MONSTER,I6:U_MONSTER} },
 ];
 const SLOT_CIRCLE={}, SLOT_IDS=[];
 for(const c of CIRCLES) for(const s of c.slots){ SLOT_CIRCLE[s]=c.id; SLOT_IDS.push(s); }

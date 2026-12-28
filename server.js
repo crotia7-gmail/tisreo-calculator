@@ -15,6 +15,7 @@ const selfArgs = m => SEA ? [m] : [__filename, m]; // SEA argv has no script slo
 const DATA = path.join(ROOT, 'data'); // personal data (static 403, excluded from sharing)
 const FILE = {
   save: path.join(DATA, 'heroes_data.json'),
+  backups: path.join(DATA, 'backups'),
   auth: path.join(DATA, 'shaiyou_auth.json'),
   archive: path.join(DATA, 'shaiyou_archive.json'),
   log: path.join(ROOT, 'server.log'),
@@ -53,6 +54,50 @@ const atomicWrite = (file, buf) => {
   fs.writeFileSync(tmp, buf);
   fs.renameSync(tmp, file);
 };
+const backupLimit = 20;
+const validSave = d => Array.isArray(d?.heroes) && d.heroes.every(h =>
+  typeof h?.name === 'string' && Array.isArray(h.unit) && Array.isArray(h.tags)) &&
+  d.assign && typeof d.assign === 'object' && d.slotUnit && typeof d.slotUnit === 'object' &&
+  (d.savedAt == null || Number.isSafeInteger(d.savedAt));
+function currentSave() {
+  if (!fs.existsSync(FILE.save)) return { data: null, version: 0 };
+  const raw = fs.readFileSync(FILE.save);
+  try {
+    const data = JSON.parse(raw.toString('utf8'));
+    if (validSave(data)) return { data, version: data.savedAt || 0 };
+  } catch (e) { /* Preserve unreadable files for manual recovery. */ }
+  return { damaged: raw, version: 'damaged' };
+}
+const backupPath = id => path.join(FILE.backups, `save-${id}.json`);
+function backupIds() {
+  if (!fs.existsSync(FILE.backups)) return [];
+  return fs.readdirSync(FILE.backups).filter(n => /^save-\d{13}\.json$/.test(n))
+    .map(n => n.slice(5, 18)).sort().reverse();
+}
+function backupList() {
+  const entries = [];
+  for (const id of backupIds().slice(0, backupLimit)) {
+    try {
+      const d = JSON.parse(fs.readFileSync(backupPath(id), 'utf8'));
+      if (validSave(d)) entries.push({ id, savedAt: d.savedAt || Number(id), heroes: d.heroes.length,
+        placed: Object.values(d.assign).filter(v => v != null).length, plans: d.plans?.length || 0 });
+    } catch (e) { /* One unreadable snapshot must not hide the others. */ }
+  }
+  return entries;
+}
+function writeSave(body) {
+  if (!fs.existsSync(FILE.save)) return atomicWrite(FILE.save, body);
+  const previous = fs.readFileSync(FILE.save, 'utf8');
+  if (previous === body) return;
+  const ids = backupIds();
+  const id = Math.max(Date.now(), Number(ids[0] || 0) + 1);
+  // A failed snapshot must leave the original intact, including on restore.
+  atomicWrite(backupPath(id), previous);
+  atomicWrite(FILE.save, body);
+  for (const old of ids.slice(backupLimit - 1)) {
+    try { fs.unlinkSync(backupPath(old)); } catch (e) { /* Retry on the next save. */ }
+  }
+}
 const localHosts = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`]);
 const publicFiles = new Set(['/index.html', '/app.js', '/model.js', '/style.css']);
 const assetPath = /^\/assets\/(?:avatars\/(?:index\.json|hero-\d+\.webp)|icons\/(?:index\.json|(?:camp|unit)-\d+\.png)|fonts\/[\w-]+\.(?:otf|ttf|woff2))$/;
@@ -126,6 +171,14 @@ const Pack = {
 };
 
 // ================= hero archive update (WeChat mini-program API) =================
+function exclusiveTroop(detail) {
+  const d = typeof detail === 'string' && detail ? JSON.parse(detail) : detail;
+  if (!d?.sp?.job || !Array.isArray(d.jobs)) return undefined;
+  const top = d.jobs.filter(j => j.tier === 3);
+  const troop = top.find(j => j.name === d.sp.job)?.troop || d.sp.troop;
+  if (!troop || !top.length) return undefined;
+  return top.some(j => j.name !== d.sp.job && j.troop === troop) ? null : troop;
+}
 async function updateArchive() {
   const key = JSON.parse(fs.readFileSync(FILE.auth, 'utf8')).access_key;
   const base = 'https://mp-api.app.workbuddy.host/.cloud/database/rest/heroes';
@@ -138,7 +191,7 @@ async function updateArchive() {
     if (page.length < 500) break;
     await new Promise(rs => setTimeout(rs, 300));
   }
-  const slim = { heroes: all.map(x => ({ pkey: x.pkey, name: x.name, nickname: x.nickname, rarity: x.rarity, camps: x.camps, troops: x.troops, sort_order: x.sort_order, icon: x.icon })) };
+  const slim = { heroes: all.map(x => ({ pkey: x.pkey, name: x.name, nickname: x.nickname, rarity: x.rarity, camps: x.camps, troops: x.troops, sort_order: x.sort_order, icon: x.icon, spOnly: exclusiveTroop(x.detail) })) };
   const oldNames = fs.existsSync(FILE.archive) ? JSON.parse(fs.readFileSync(FILE.archive, 'utf8')).heroes.map(h => h.name) : [];
   const newNames = slim.heroes.map(h => h.name);
   atomicWrite(FILE.archive, JSON.stringify(slim)); // personal file has no long-lived handle; atomic replace safe while running
@@ -224,9 +277,36 @@ function serve() {
     const u = req.url.split('?')[0];
     if (u.startsWith('/api/')) {
       if (!allowAPI(req)) { sendJSON(res, { ok: false }, 403); return; }
+      if (u === '/api/backups' && req.method === 'GET') {
+        try { sendJSON(res, backupList()); }
+        catch (e) { sendJSON(res, { ok: false }, 500); }
+        return;
+      }
+      const restore = /^\/api\/backups\/(\d{13})$/.exec(u);
+      if (restore && req.method === 'POST') {
+        try {
+          const file = backupPath(restore[1]);
+          if (!fs.existsSync(file)) { sendJSON(res, { ok: false }, 404); return; }
+          const d = JSON.parse(fs.readFileSync(file, 'utf8'));
+          if (!validSave(d)) { sendJSON(res, { ok: false }, 400); return; }
+          const { version, damaged } = currentSave();
+          if (req.headers['if-match'] !== `"${version}"`) { sendJSON(res, { ok: false }, 409); return; }
+          d.savedAt = Math.max(Date.now(), (damaged ? d.savedAt || 0 : version) + 1);
+          if (damaged) {
+            fs.writeFileSync(path.join(DATA, `damaged-${Date.now()}.json`), damaged, { flag: 'wx' });
+            atomicWrite(FILE.save, JSON.stringify(d));
+          } else writeSave(JSON.stringify(d));
+          sendJSON(res, d);
+        } catch (e) { sendJSON(res, { ok: false }, 500); }
+        return;
+      }
       if (u === '/api/data') {
         if (req.method === 'GET') {
-          try { sendJSON(res, fs.existsSync(FILE.save) ? JSON.parse(fs.readFileSync(FILE.save, 'utf8')) : null); }
+          try {
+            const current = currentSave();
+            if (current.damaged) sendJSON(res, { damaged: true }, 422);
+            else sendJSON(res, current.data);
+          }
           catch (e) { sendJSON(res, { ok: false }, 500); }
           return;
         }
@@ -240,10 +320,22 @@ function serve() {
             let data;
             try { data = JSON.parse(body); }
             catch (e) { sendJSON(res, { ok: false }, 400); return; }
-            if (!Array.isArray(data?.heroes) || !data.assign || !data.slotUnit) {
+            if (!validSave(data)) {
               sendJSON(res, { ok: false }, 400); return;
             }
-            try { atomicWrite(FILE.save, body); sendJSON(res, { ok: true }); }
+            try {
+              const current = currentSave();
+              if (current.damaged) { sendJSON(res, { damaged: true }, 422); return; }
+              // Beacons cannot set If-Match. Check the version after the entire body arrives.
+              const base = new URLSearchParams(req.url.split('?')[1]).get('base');
+              if (current.data && JSON.stringify(current.data) === JSON.stringify(data)) {
+                sendJSON(res, { ok: true }); return;
+              }
+              if (base !== String(current.version) || !(data.savedAt > current.version)) {
+                sendJSON(res, { ok: false }, 409); return;
+              }
+              writeSave(body); sendJSON(res, { ok: true });
+            }
             catch (e) { sendJSON(res, { ok: false }, 500); }
           });
           return;

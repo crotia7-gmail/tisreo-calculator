@@ -1,5 +1,5 @@
 // Application logic: state, scoring, optimizer, rendering, dialogs, persistence, archive, themes.
-/* global UNITS, TAG_NAMES, TAG_ICONS, CIRCLES, SLOT_IDS, SLOT_CIRCLE, UNIT_ALIAS, campIdx, unitIdx */
+/* global UNITS, TAG_NAMES, TAG_ICONS, CIRCLES, SLOT_IDS, SLOT_CIRCLE, UNIT_ALIAS, SP_ONLY, campIdx, unitIdx */
 /* ================= state ================= */
 let tagNames = [...TAG_NAMES];
 let heroes = [];   // {id,name,stars,tags:[bool×12],unit:[bool×9]}
@@ -38,8 +38,8 @@ function starPick(cur,onSet){
   for(let i=0;i<6;i++){
     const b=document.createElement('button'); b.type='button';
     b.className='sp'+(i<cur?' on':''); b.innerHTML=starIcon(i<cur,14);
-    b.title=(i+1)+'★'+(cur===i+1?'（再点清零）':'');
-    b.onclick=()=>onSet(cur===i+1?0:i+1);
+    b.title=(i+1)+'★';
+    b.onclick=()=>{ if(cur!==i+1) onSet(i+1); };
     w.appendChild(b);
   }
   return w;
@@ -137,7 +137,12 @@ function optimize(circleId,ms){
   if(!slots.length) return {assign:{...assign},slots:scope,circleId,evaluations};
   const score=a=>{
     evaluations++;
-    return circleId===null?scoreAll(a).goal:circleDetail(a,circleId).bonus;
+    const gain=circleId===null?scoreAll(a).goal:circleDetail(a,circleId).bonus;
+    // Even 28 changed slots cost less than one 0.1-point gain. Keep this
+    // tie-break local to search so displayed bonuses and annealing scale stay intact.
+    let changes=0;
+    for(const s of slots) if(a[s]!==assign[s]) changes++;
+    return gain-changes*0.0001;
   };
   const locked={...assign};
   for(const s of slots) locked[s]=null;
@@ -295,19 +300,23 @@ function renderHeroes(){
     const step=starPick(h.stars, v=>{ pushUndo(); h.stars=v; renderHeroes(); renderAll(); });
     const tg=document.createElement('span'); tg.className='icons'; tg.innerHTML=h.tags.map((t,i)=>t?icon(i,15):'').join('');
     const un=document.createElement('span'); un.className='icons units';
-    (h.jobs?.length?h.jobs:enabledJobs(h.unit)).forEach(i=>{
+    availableJobs(h).forEach(i=>{
       const u=UNITS[i];
       const b=document.createElement('button'); b.className='unitTgl'+(h.unit[i]?' on':' off');
-      b.title=u.n+(h.unit[i]?'（已解锁·点击收回）':'（未解锁·点击解锁，对应转职）');
+      const label=u.n+(isSpOnly(h,i)?' · SP 独占':'');
+      b.title=label+(h.unit[i]?'（已启用，点击关闭）':'（未启用，点击启用）');
+      b.setAttribute('aria-label',label);
+      b.setAttribute('aria-pressed',String(!!h.unit[i]));
       if(lockedSlot&&slotUnit[lockedSlot]===i){
         b.disabled=true;
-        b.title=u.n+'（请先解锁阵位）';
+        b.title=label+'（请先解锁阵位）';
       }
-      b.innerHTML=unitIcon(i,15);
+      b.innerHTML=jobIcon(h,i,15);
       b.onclick=()=>{
-        const next=!h.unit[i];
-        if(!next&&h.unit.filter(Boolean).length===1){ alert('至少保留一个兵种'); return; }
-        pushUndo(); h.unit[i]=next;
+        pushUndo();
+        // Keep legacy offline toggles available even after the last class is cleared.
+        if(!h.jobs?.length) h.jobs=availableJobs(h);
+        h.unit[i]=!h.unit[i];
         SLOT_IDS.forEach(s=>{ if(assign[s]===h.id&&!h.unit[slotUnit[s]]) assign[s]=null; });
         renderHeroes(); renderAll();
       };
@@ -391,7 +400,7 @@ function renderBoard(){
         d.appendChild(lock);
       }
       const sub=document.createElement('div'); sub.className='nodeSub';
-      sub.innerHTML=`<div class="st">${'★'.repeat(h.stars)||'0★'}</div><div class="tags">${h.tags.map((t,i)=>t?icon(i,28):'').join('')}</div>`;
+      sub.innerHTML=`<div class="st">${'★'.repeat(h.stars)}</div><div class="tags">${h.tags.map((t,i)=>t?icon(i,28):'').join('')}</div>`;
       d.append(circle,sub);
       d.dataset.tip=`<div class="hint">${s} · 要求${UNITS[slotUnit[s]].n}</div>`+heroTipHTML(h);
     } else {
@@ -408,12 +417,12 @@ function renderBoard(){
 }
 function renderScore(){
   const sc=scoreAll(assign);
-  const names=['综合之契','制木之契','铸铁之契','采石之契'];
+  const names=['综合之契','制木之契','采石之契','铸铁之契'];
   let html='';
   CIRCLES.forEach((c,i)=>{
     html+=`<div><span class="hint">${c.short}阵（${names[i]}）</span><br><span class="big">+${sc.per[i].bonus.toFixed(1)}%</span> <span class="hint">${sc.per[i].lines}条·${sc.per[i].stars}★</span></div>`;
   });
-  html+=`<div><span class="hint">${lex()?'目标：优先综合之契，其余之和次之':'目标：3×综合+木+铁+石 总产量'}</span><br><span class="big">三坊加成合计 +${sc.total3.toFixed(1)}%</span> <span class="hint">（综合阵收益同时计入木/铁/石）</span></div>`;
+  html+=`<div><span class="hint">${lex()?'目标：优先综合之契，其余之和次之':'目标：3×综合+木+石+铁 总产量'}</span><br><span class="big">三坊加成合计 +${sc.total3.toFixed(1)}%</span> <span class="hint">（综合阵收益同时计入木/石/铁）</span></div>`;
   $('scoreBar').innerHTML=html;
 }
 function renderPicker(){
@@ -498,7 +507,7 @@ function stoneAlternatives(a,slots){
   const rows=[];
   for(const s of slots){
     const hero=heroById(a[s]);
-    if(!hero||lockedSlots.has(s)) continue;
+    if(!hero||lockedSlots.has(s)||hero.unit[slotUnit[s]]) continue;
     const cid=SLOT_CIRCLE[s];
     let replacement=null;
     let best=-Infinity;
@@ -512,42 +521,75 @@ function stoneAlternatives(a,slots){
     const delta=Math.round((best-base[cid].bonus)*10);
     rows.push({s,hero,replacement,delta,total:delta*(cid===0?3:1)});
   }
-  return rows.sort((x,y)=>x.total-y.total);
+  return rows.sort((x,y)=>y.total-x.total);
 }
 function stoneChange(tenths){
   const color=tenths<0?'var(--red)':'var(--good)';
   const text=tenths?`${tenths>0?'+':''}${(tenths/10).toFixed(1)}`:'持平';
   return `<b style="color:${color}">${text}</b>`;
 }
-function showStoneAnalysis(res=null){
-  const rows=stoneAlternatives(res?res.assign:assign,res?res.slots:SLOT_IDS);
+function showStoneAnalysis(res,missing){
+  const base=res.assign;
+  const rows=stoneAlternatives(base,missing);
+  if(!rows.length) return;
+  const selected=new Set();
   const free=rows.filter(r=>r.replacement&&r.delta>=0);
+  let descending=true;
+  const sort=$('stoneSort');
   const filter=$('stoneFree');
   filter.checked=false;
   filter.disabled=!free.length;
-  $('stoneSource').textContent=res?(res.circleId===null?'四阵建议':CIRCLES[res.circleId].short+'阵建议'):'当前四阵';
-  $('stoneSummary').textContent=rows.length
-    ?`${rows.length} 个可分析阵位 · ${free.length} 个可无损替换 · ${rows.filter(r=>!r.replacement).length} 个无替补`
-    :'没有可分析的阵位，空位和锁定阵位已跳过。';
+  const source=res.joint?'联合替换建议':res.circleId===null?'四阵建议':CIRCLES[res.circleId].short+'阵建议';
+  $('stoneSummary').textContent=`${rows.length} 个未启用兵种 · ${free.length} 个可无损替换 · ${rows.filter(r=>!r.replacement).length} 个无替补`;
+  const updateSelection=()=>{
+    $('stoneJoint').disabled=!selected.size;
+    $('stoneReset').disabled=!selected.size;
+    const hidden=filter.checked?selected.size-free.filter(r=>selected.has(r.s)).length:0;
+    $('stoneSelection').textContent=`已选 ${selected.size} 人${hidden?`（含筛选隐藏的 ${hidden} 人）`:''}`;
+  };
   const render=()=>{
-    $('stoneRows').innerHTML=(filter.checked?free:rows).map(({s,hero,replacement,delta,total})=>{
+    sort.textContent=`三坊合计变化 ${descending?'↓':'↑'}`;
+    sort.parentElement.setAttribute('aria-sort',descending?'descending':'ascending');
+    const visible=filter.checked?free:rows;
+    $('stoneRows').innerHTML=(descending?visible:[...visible].reverse()).map(({s,hero,replacement,delta,total})=>{
       const unit=slotUnit[s];
-      return `<tr><td>${CIRCLES[SLOT_CIRCLE[s]].short} ${s}</td><td>${resultHero(hero)}</td>
-        <td>${unitIcon(unit,16)} ${UNITS[unit].n}</td>
+      return `<tr><td><input type="checkbox" value="${s}" aria-label="替换 ${s} ${escAttr(hero.name)}" ${selected.has(s)?'checked':''}></td>
+        <td>${CIRCLES[SLOT_CIRCLE[s]].short} ${s}</td><td>${resultHero(hero)}</td>
+        <td>${unitIcon(unit,16)} ${UNITS[unit].n}<span class="jobNeeds">${isSpOnly(hero,unit)?'需 SP':'需转职'}</span></td>
         <td>${replacement?resultHero(replacement):'<span class="hint">无替补（留空）</span>'}</td>
         <td>${stoneChange(delta)}</td><td>${stoneChange(total)}</td></tr>`;
     }).join('');
+    updateSelection();
+  };
+  $('stoneRows').onchange=({target})=>{
+    if(target.checked) selected.add(target.value);
+    else selected.delete(target.value);
+    updateSelection();
   };
   filter.onchange=render;
+  sort.onclick=()=>{ descending=!descending; render(); };
+  $('stoneMissing').onclick=()=>{
+    for(const r of filter.checked?free:rows) selected.add(r.s);
+    render();
+  };
+  $('stoneReset').onclick=()=>{ selected.clear(); render(); };
+  $('stoneJoint').onclick=()=>{
+    if(!selected.size||activeSearch) return;
+    const slots=[...selected];
+    const removed=new Set(slots.map(s=>base[s]));
+    // The worker drops unavailable starters and keeps all other slots fixed.
+    runSearch(null,{
+      heroes:heroes.filter(h=>!removed.has(h.id)),assign:base,priority:false,
+      lockedSlots:new Set(SLOT_IDS.filter(s=>!selected.has(s))),
+    },{base,slots,source});
+  };
   render();
   $('stoneAnalysis').hidden=false;
-  $('stoneAnalysis').scrollIntoView({block:'start'});
 }
-$('btnStone').onclick=()=>showStoneAnalysis();
-$('closeStone').onclick=()=>{ $('stoneAnalysis').hidden=true; };
 /* ================= saved layouts ================= */
 function openPlans(show,source='current'){
   $('plans').hidden=!show;
+  if(!show) $('saveHistory').open=false;
   $('btnPlans').setAttribute('aria-expanded',String(show));
   if(!show) return;
   $('planSource').value=source;
@@ -649,6 +691,7 @@ $('planForm').onsubmit=e=>{
 };
 function renderResult(res){
   $('stoneAnalysis').hidden=true;
+  $('stoneRows').replaceChildren();
   if(!res&&activeSearch) stopSearch('数据已更改，计算已取消');
   const box=$('result'), body=$('resultBody');
   body._res=res;
@@ -657,42 +700,65 @@ function renderResult(res){
   if(!res){ box.style.display='none'; return; }
   box.style.display='block';
   const circle=res.circleId===null?null:CIRCLES[res.circleId];
-  $('resultTitle').textContent=circle?`${circle.short}阵摆放建议`:'四阵摆放建议';
+  const modeLabel=$('jobMode').querySelector(`option[value="${res.mode||$('jobMode').value}"]`).text;
+  $('resultTitle').textContent=res.joint?'联合替换建议':(circle?`${circle.short}阵摆放建议`:'四阵摆放建议')+' · '+modeLabel;
   const scNew=scoreAll(res.assign), scOld=scoreAll(assign);
   const changes=res.slots.filter(s=>assign[s]!==res.assign[s]);
-  $('btnApply').disabled=!changes.length;
-  let html='<div class="row resultBonuses" title="括号内为加成变化，单位：百分点">';
+  const missing=res.slots.filter(s=>{
+    const h=heroById(res.assign[s]);
+    return h&&!h.unit[slotUnit[s]];
+  });
+  $('btnApply').disabled=!changes.length||missing.length>0;
+  let html='';
+  if(res.joint){
+    const {base,slots,source}=res.joint;
+    const empty=slots.filter(s=>res.assign[s]==null);
+    html+=`<b>相对${source} · 三坊合计：${bonusChange(scoreAll(base).total3,scNew.total3)}</b>`;
+    if(empty.length) html+=`<p class="jobNeeds">以下阵位将留空：${empty.join('、')}</p>`;
+    html+='<div class="resultTable"><table><thead><tr><th>阵位</th><th>原英雄</th><th>联合替补</th></tr></thead><tbody>';
+    for(const s of slots) html+=`<tr><td>${s}</td><td>${resultHero(heroById(base[s]))}</td><td>${resultHero(heroById(res.assign[s]))}</td></tr>`;
+    html+='</tbody></table></div>';
+    if(SLOT_IDS.some(s=>base[s]!==assign[s])) html+='<p class="hint">以下与当前摆法对比。应用时会一并采用建议中的其他阵位。</p>';
+  }
+  html+='<div class="row resultBonuses" title="括号内为加成变化，单位：百分点">';
   for(const c of circle?[circle]:CIRCLES){
     html+=`<span>${c.short}阵：${bonusChange(scOld.per[c.id].bonus,scNew.per[c.id].bonus)}</span>`;
   }
   const fixed=res.slots.filter(s=>lockedSlots.has(s));
   if(!circle) html+=`<span>三坊加成合计：${bonusChange(scOld.total3,scNew.total3)}</span>`;
-  const summary=circle?'其他三阵不变':lex()?'综合之契优先':'总产量优先';
-  const unchanged=res.evaluations?'本次未找到更高收益的摆法':'阵位均已锁定，无需优化';
+  const summary=res.joint?'替补按三坊合计寻优':circle?'其他三阵不变':lex()?'综合之契优先':'总产量优先';
+  const unchanged=res.joint?'与当前摆法相同':res.evaluations?'本次未找到更高收益的摆法':'阵位均已锁定，无需优化';
   html+=`</div><div class="row resultSummary"><b>${changes.length?`${changes.length} / ${res.slots.length} 个阵位变动`:unchanged}</b>
-    <span class="hint">${summary}${fixed.length?` · 已锁定 ${fixed.join('、')}`:''}</span>`;
+    <span class="hint">${summary}${res.joint?'':' · 同收益优先少换阵位'}${fixed.length?` · 已锁定 ${fixed.join('、')}`:''}</span>`;
   if(res.evaluations) html+=`<span class="hint" title="评分次数包含重复摆法">用时 ${(res.elapsed/1000).toFixed(2)} 秒 · 评分 ${res.evaluations.toLocaleString('zh-CN')} 次</span>`;
-  html+='<button class="mini" id="btnStonePreview">分析建议的魔导石收益</button>';
   html+='<button class="mini" id="btnPlanPreview">保存为方案</button>';
   if(changes.length&&changes.length<res.slots.length) html+='<label><input type="checkbox" id="onlyChanges"> 只看变动</label>';
-  html+='</div><div class="resultTable"><table><thead><tr><th>法阵</th><th>格</th><th>兵种</th><th>当前英雄</th><th>建议英雄</th><th>建议星级</th></tr></thead><tbody>';
+  html+='</div>';
+  if(missing.length){
+    const needs=missing.map(s=>{
+      const h=heroById(res.assign[s]), i=slotUnit[s];
+      return `${escAttr(h.name)}（${isSpOnly(h,i)?'SP · ':''}${UNITS[i].n}）`;
+    });
+    html+=`<p class="jobNeeds">需启用 ${missing.length} 个兵种：${needs.join('、')}。可先保存方案，或在下方查看替补和收益变化。</p>`;
+  }
+  html+='<div class="resultTable"><table id="placementChanges"><thead><tr><th>法阵</th><th>格</th><th>兵种</th><th>当前英雄</th><th>建议英雄</th><th>建议星级</th></tr></thead><tbody>';
   for(const s of res.slots){
     const old=heroById(assign[s]), next=heroById(res.assign[s]);
     const changed=changes.includes(s);
     const stars=next?Array.from({length:6},(_,i)=>starIcon(i<next.stars)).join(''):'';
     html+=`<tr class="${changed?'changed':'unchanged'}">
       <td>${CIRCLES[SLOT_CIRCLE[s]].short}</td><td>${s}</td>
-      <td title="${UNITS[slotUnit[s]].n}">${unitIcon(slotUnit[s],16)}</td>
+      <td title="${UNITS[slotUnit[s]].n}">${unitIcon(slotUnit[s],16)}${missing.includes(s)?`<span class="jobNeeds">${isSpOnly(next,slotUnit[s])?'需 SP':'需转职'}</span>`:''}</td>
       <td>${resultHero(old)}</td>
       <td>${changed?resultHero(next):`<span class="hint">${lockedSlots.has(s)?'已锁定':'不变'}</span>`}</td>
       <td>${stars}</td></tr>`;
   }
   html+='</tbody></table></div>';
   body.innerHTML=html;
-  $('btnStonePreview').onclick=()=>showStoneAnalysis(res);
+  if(missing.length) showStoneAnalysis(res,missing);
   $('btnPlanPreview').onclick=()=>{ openPlans(true,'suggestion'); $('planName').focus(); };
   const filter=$('onlyChanges');
-  if(filter) filter.onchange=()=>body.querySelector('table').classList.toggle('onlyChanges',filter.checked);
+  if(filter) filter.onchange=()=>$('placementChanges').classList.toggle('onlyChanges',filter.checked);
 }
 function renderAll(persist=true){
   for(const s of lockedSlots) if(assign[s]==null) lockedSlots.delete(s);
@@ -743,6 +809,7 @@ function undo(){
   const d=JSON.parse(s); heroes=d.heroes; assign=d.assign; slotUnit=d.slotUnit; heroSeq=d.heroSeq; selSlot=null;
   lockedSlots=new Set(d.lockedSlots);
   plans=d.plans;
+  fillMissingJobs();
   renderHeroes(); renderAll();
   if(el) el.textContent='↩ 已撤销 '+new Date().toLocaleTimeString();
 }
@@ -758,17 +825,31 @@ let archData=null; const archCampsSel=new Set(), archUnitsSel=new Set(), archSta
 const archTags=camps=>{const t=Array(12).fill(false);(camps||'').split(',').forEach(c=>{const i=campIdx(c);if(i>=0)t[i]=true;});return t;};
 const archUnits=troops=>{const u=Array(UNITS.length).fill(false);(troops||[]).forEach(t=>{const i=unitIdx(t);if(i>=0)u[i]=true;});return u;};
 const enabledJobs=unit=>unit.flatMap((on,i)=>on?[i]:[]);
+// Matthew's alternate archer route is missing from the catalogue and older saves.
+function availableJobs(h){
+  const jobs=h.jobs?.length?h.jobs:enabledJobs(h.unit);
+  const archer=unitIdx('弓兵');
+  return h.name==='马修'&&!jobs.includes(archer)?[...jobs,archer].sort((a,b)=>a-b):jobs;
+}
+let spTroops=SP_ONLY;
+const isSpOnly=(h,i)=>spTroops.get(h.name)===UNITS[i].n;
+const jobIcon=(h,i,size)=>unitIcon(i,size)+(isSpOnly(h,i)?'<span class="spMark" title="SP 独占兵种，添加后可在英雄池中启用">SP</span>':'');
 function fillMissingJobs(){
   if(!archData) return;
   const byName=new Map(archData.heroes.map(h=>[h.name,h]));
   for(const h of heroes){
-    if(h.jobs?.length) continue;
     const entry=byName.get(h.name);
     if(!entry||!Array.isArray(entry.troops)) continue;
     const allowed=archUnits(entry.troops);
-    h.jobs=enabledJobs(allowed);
-    h.unit=allowed.map((valid,i)=>valid&&!!h.unit[i]);
-    h.dropped=archDropped(entry);
+    if(h.jobs?.length){
+      // Catalogue updates extend eligibility without changing training choices.
+      const known=availableJobs(h);
+      for(const i of enabledJobs(allowed)) if(!known.includes(i)) h.jobs.push(i);
+    }else{
+      h.jobs=enabledJobs(allowed);
+      h.unit=allowed.map((valid,i)=>valid&&!!h.unit[i]);
+      h.dropped=archDropped(entry);
+    }
   }
 }
 async function archLoad(){
@@ -777,7 +858,11 @@ async function archLoad(){
   if(!r.ok) throw new Error(r.status);
   const data=await r.json();
   if(!Array.isArray(data?.heroes)) throw new Error('Invalid hero catalogue');
+  const matthew=data.heroes.find(h=>h.name==='马修');
+  if(matthew&&Array.isArray(matthew.troops)&&!matthew.troops.includes('弓兵')) matthew.troops.push('弓兵');
   archData=data;
+  spTroops=new Map(SP_ONLY);
+  for(const h of data.heroes) if(h.spOnly!==undefined) spTroops.set(h.name,h.spOnly);
   return data;
 }
 function openArchDlg(src){
@@ -805,18 +890,21 @@ $('manualHero').onsubmit=e=>{
   const msg=$('archMsg');
   if(!name){ msg.textContent='请输入英雄名'; return; }
   if(!camps.length||!troops.length){ msg.textContent='请至少选择一个阵营和一个兵种'; return; }
-  if(!addArchHero({name,camps:camps.join(','),troops},Number(data.get('stars')))){
+  if(!addArchHero({name,camps:camps.join(','),troops},Number(data.get('stars')),true,true)){
     msg.textContent='该英雄已在池中'; return;
   }
   renderHeroes(); renderAll(); form.reset();
   msg.textContent='已添加 '+name;
 };
-function addArchHero(h,stars,recordUndo=true){
+function addArchHero(h,stars,recordUndo=true,manual=false){
+  if(!Number.isInteger(stars)||stars<1||stars>6) return false;
   if(heroes.some(x=>x.name===h.name)) return false;
   const unit=archUnits(h.troops);
   if(!unit.some(Boolean)) return false; // dragon/assassin/navy only: no circle requires them, import blocked
+  const jobs=enabledJobs(unit);
+  if(!manual) for(const i of jobs) if(isSpOnly(h,i)) unit[i]=false;
   if(recordUndo) pushUndo();
-  heroes.push({id:heroSeq++,name:h.name,stars,tags:archTags(h.camps),unit,dropped:archDropped(h),seq:h.sort_order,jobs:enabledJobs(unit)});
+  heroes.push({id:heroSeq++,name:h.name,stars,tags:archTags(h.camps),unit,dropped:archDropped(h),seq:h.sort_order,jobs});
   return true;
 }
 function renderArch(){
@@ -863,7 +951,7 @@ function renderArch(){
     const dropped=archDropped(h), nouse=!units.some(Boolean);
     if(nouse) card.classList.add('nouse');
     sel.disabled=inpool||nouse;
-    info.innerHTML=`<div class="archName" title="${escAttr(h.name)}">${escAttr(h.name)} <span class="hint">${escAttr(h.rarity||'')}</span></div><div class="archMeta">${tags.map((t,i)=>t?icon(i,12):'').join('')}<span style="margin-left:4px">${units.map((t,i)=>t?unitIcon(i,12):'').join('')}</span>${dropped.map(t=>`<span class="dropTag" title="${escAttr(t)}：不在计算器兵种表，四阵均无此要求">${escAttr(t)}</span>`).join('')}</div>`;
+    info.innerHTML=`<div class="archName" title="${escAttr(h.name)}">${escAttr(h.name)} <span class="hint">${escAttr(h.rarity||'')}</span></div><div class="archMeta">${tags.map((t,i)=>t?icon(i,12):'').join('')}<span style="margin-left:4px">${units.map((t,i)=>t?jobIcon(h,i,12):'').join('')}</span>${dropped.map(t=>`<span class="dropTag" title="${escAttr(t)}：不在计算器兵种表，四阵均无此要求">${escAttr(t)}</span>`).join('')}</div>`;
     const st=document.createElement('div'); st.className='archStars';
     st.appendChild(starPick(cur(), v=>{ archStars[h.pkey]=v; renderArch(); }));
     const add=document.createElement('button'); add.className='mini'; add.innerHTML=inpool?'已在池':(nouse?'无可用兵种':SVG.plus+' 添加'); add.disabled=inpool||nouse;
@@ -947,7 +1035,8 @@ $('archUpdate').onclick=async()=>{
   try{
     const r=await fetch(API.replace('/api/data','/api/update-archive'),{method:'POST'});
     const j=await r.json(); if(!j.ok) throw new Error(j.error||('HTTP '+r.status));
-    archData=null; await archLoad(); renderArch();
+    archData=null; await archLoad();
+    fillMissingJobs(); renderResult(null); renderHeroes(); renderAll(); renderArch();
     $('archMsg').textContent='已更新：共 '+j.total+(j.added.length?'，新增 '+j.added.length+'：'+j.added.join('、'):'')+(j.removed.length?'，移除 '+j.removed.length+'：'+j.removed.join('、'):'');
   }catch(e){ $('archMsg').textContent='更新失败：'+e.message+'（需本地服务器模式与有效凭证）'; }
   b.disabled=false; b.innerHTML=SVG.refresh+' 更新';
@@ -976,10 +1065,38 @@ function createSearchWorker(){
   try{ return new Worker(url); }
   finally { URL.revokeObjectURL(url); }
 }
-const optimizeButtons=[$('btnOptimize'),$('btnOptimizeCircle'),$('saMs')];
+const jobModes=[$('jobMode'),$('globalJobMode')];
+$('globalJobMode').innerHTML=$('jobMode').innerHTML;
+const jobHints={
+  current:$('jobHint').textContent,
+  normal:'普通职业全开：模拟所有普通职业，保留已勾选的 SP 独占兵种。不会修改英雄池。',
+  all:'全职业含 SP：模拟所有可转职兵种，包括未勾选的 SP 独占兵种。不会修改英雄池。',
+};
+for(const select of jobModes){
+  select.value='current';
+  select.title=jobHints.current;
+  select.onchange=()=>{
+    for(const el of jobModes){
+      el.value=select.value;
+      el.title=jobHints[select.value];
+    }
+    $('jobHint').textContent=jobHints[select.value];
+    renderResult(null);
+  };
+}
+function searchHeroes(mode){
+  if(mode==='current') return heroes;
+  return heroes.map(h=>{
+    const unit=[...h.unit];
+    for(const i of availableJobs(h)) if(mode==='all'||!isSpOnly(h,i)) unit[i]=true;
+    return {...h,unit};
+  });
+}
+const optimizeButtons=[$('btnOptimize'),$('btnOptimizeCircle'),$('saMs'),...jobModes];
 let activeSearch=null;
 function stopSearch(message=''){
   if(activeSearch){
+    $('stoneAnalysis').inert=false;
     clearInterval(activeSearch.timer);
     activeSearch.worker.terminate();
     activeSearch=null;
@@ -991,6 +1108,9 @@ function stopSearch(message=''){
 function previewOptimization(circleId){
   if(activeSearch) return;
   renderResult(null);
+  runSearch(circleId,{heroes:searchHeroes($('jobMode').value),assign,lockedSlots,priority:lex()});
+}
+function runSearch(circleId,input,joint=null){
   $('searchNotice').textContent='';
   const ms=Number($('saMs').value);
   const start=performance.now();
@@ -1002,10 +1122,11 @@ function previewOptimization(circleId){
   const failure='后台计算失败，请刷新后重试';
   try{
     const worker=createSearchWorker();
-    const job={worker,timer:setInterval(update,100)};
+    const job={worker,timer:setInterval(update,100),joint};
     activeSearch=job;
     optimizeButtons.forEach(b=>{ b.disabled=true; });
-    $('searchScope').textContent=`正在优化${circleId===null?'四阵':CIRCLES[circleId].short+'阵'}`;
+    $('stoneAnalysis').inert=true;
+    $('searchScope').textContent=job.joint?'正在计算联合替换':`正在优化${circleId===null?'四阵':CIRCLES[circleId].short+'阵'}`;
     update();
     $('searchProgress').hidden=false;
     worker.onerror=worker.onmessageerror=()=>{
@@ -1015,11 +1136,12 @@ function previewOptimization(circleId){
       if(activeSearch!==job) return;
       data.elapsed=performance.now()-start;
       stopSearch();
+      data.joint=joint;
+      data.mode=$('jobMode').value;
       renderResult(data);
       $('result').scrollIntoView({block:'start'});
     };
-    worker.postMessage({heroes,assign,slotUnit,lockedSlots,CIRCLES,SLOT_IDS,SLOT_CIRCLE,
-      priority:lex(),circleId,ms});
+    worker.postMessage({...input,slotUnit,CIRCLES,SLOT_IDS,SLOT_CIRCLE,circleId,ms});
   }catch(e){ stopSearch(failure); }
 }
 $('cancelSearch').onclick=()=>stopSearch('已取消计算');
@@ -1027,7 +1149,7 @@ $('btnOptimize').onclick=()=>previewOptimization(null);
 $('btnOptimizeCircle').onclick=()=>previewOptimization(curCircle);
 $('btnApply').onclick=()=>{
   const res=$('resultBody')._res;
-  if(!res) return;
+  if(!res||$('btnApply').disabled) return;
   pushUndo();
   const changed=res.slots.filter(s=>assign[s]!==res.assign[s]);
   for(const s of res.slots) assign[s]=res.assign[s];
@@ -1049,13 +1171,79 @@ const LS_KEY='tlc-save-v1';
 let serverMode=false, saveTimer=null, writing=false, localOK=true;
 let temporaryPool=false;
 let pendingPayload=null, lastSavedAt=0, probeTimer=null, lastState=null;
+let serverVersion=0, conflict=false;
 const API='/api/data';
 const sharedMode=location.protocol==='http:'||location.protocol==='https:';
+const saveURL=()=>`${API}?base=${serverVersion}`;
+function blockWrites(damaged){
+  clearTimeout(saveTimer);
+  if(damaged) serverVersion='damaged';
+  conflict=!damaged;
+  const warning=$('syncWarning');
+  warning.hidden=false;
+  warning.textContent=damaged
+    ?'主存档损坏，已暂停写入。请打开「我的方案 → 自动存档备份」恢复历史版本。'
+    :'其他页面已更新共享存档，已暂停写入。请刷新页面载入最新存档。';
+}
+function keepConflict(payload){
+  try{ localStorage.setItem(LS_KEY+'-conflict',payload); }
+  catch(e){ $('saveStatus').textContent='⚠ 未同步的改动无法备份，请勿关闭页面'; }
+}
+$('saveHistory').hidden=!sharedMode;
+async function listBackups(){
+  const list=$('backupList'), status=$('backupStatus');
+  list.replaceChildren();
+  $('restoreBackup').disabled=true;
+  $('refreshBackups').disabled=true;
+  status.textContent='正在读取备份…';
+  try{
+    const r=await fetch('/api/backups',{cache:'no-store'});
+    if(!r.ok) throw new Error(r.status);
+    const entries=await r.json();
+    for(const d of entries){
+      const time=new Date(d.savedAt).toLocaleString('zh-CN',{hour12:false});
+      list.add(new Option(`${time} · ${d.heroes} 英雄 · ${d.placed} 上阵 · ${d.plans} 方案`,d.id));
+    }
+    $('restoreBackup').disabled=!entries.length;
+    status.textContent=entries.length?`共 ${entries.length} 份`:'暂无备份，下次存档变更时自动生成。';
+  }catch(e){ status.textContent='无法读取备份，请检查本地服务。'; }
+  finally{ $('refreshBackups').disabled=false; }
+}
+$('saveHistory').ontoggle=()=>{ if($('saveHistory').open) listBackups(); };
+$('refreshBackups').onclick=listBackups;
+$('restoreBackup').onclick=async()=>{
+  const option=$('backupList').selectedOptions[0], status=$('backupStatus');
+  if(!option) return;
+  if(conflict){ status.textContent='请刷新页面后再恢复。'; return; }
+  if(!serverMode||writing||pendingPayload){
+    status.textContent='请等待当前存档同步完成后再恢复。';
+    return;
+  }
+  if(!confirm(`恢复「${option.text}」？\n当前存档会先备份。其他已打开的计算器页面请在恢复后刷新。`)) return;
+  document.body.inert=true;
+  try{
+    const r=await fetch('/api/backups/'+option.value,{method:'POST',headers:{'If-Match':`"${serverVersion}"`}});
+    if(r.status===409){ status.textContent='共享存档已变更，请刷新页面后重试。'; return; }
+    if(!r.ok) throw new Error(r.status);
+    const d=await r.json();
+    const damaged=serverVersion==='damaged';
+    if(damaged) undoStack=[];
+    else pushUndo();
+    $('syncWarning').hidden=true;
+    selSlot=null;
+    restoreSave(d,true,null);
+    renderHeroes(); renderAll(false);
+    $('saveHistory').open=false;
+    $('saveStatus').textContent=damaged?'已恢复历史存档，损坏的原文件已单独保留':'已恢复历史存档，可撤销';
+  }catch(e){ status.textContent='恢复未确认，请刷新页面核对存档。'; }
+  finally{ document.body.inert=false; }
+};
 function backup(payload){
   try{ localStorage.setItem(LS_KEY,payload); localOK=true; }
   catch(e){ localOK=false; $('saveStatus').textContent='⚠ 浏览器本地备份失败'; }
 }
 function queueSave(payload){
+  if(conflict||serverVersion==='damaged') return;
   pendingPayload=payload;
   clearTimeout(saveTimer);
   if(serverMode) saveTimer=setTimeout(flushSave,250);
@@ -1069,10 +1257,12 @@ function save(){
   // A temporary offline pool must never outrank an existing server save.
   lastSavedAt=temporaryPool?0:Math.max(Date.now(),lastSavedAt+1);
   const payload=JSON.stringify({...state,savedAt:lastSavedAt});
-  backup(payload);
+  if(conflict||serverVersion==='damaged'){ keepConflict(payload); return; }
+  backup(sharedMode?JSON.stringify({...state,savedAt:lastSavedAt,baseVersion:serverVersion}):payload);
   queueSave(payload);
 }
 function restoreSave(d,fromServer,local){
+  if(fromServer) serverVersion=d.savedAt||0;
   temporaryPool=sharedMode&&!serverMode&&d.savedAt===0;
   // Capture the original before applySave migrates classes and repairs invalid slots.
   lastState=JSON.stringify({fmtVer:d.fmtVer,heroes:d.heroes,heroSeq:d.heroSeq,assign:d.assign,
@@ -1091,17 +1281,27 @@ function restoreSave(d,fromServer,local){
   save();
 }
 async function flushSave(){
-  if(!serverMode||!pendingPayload||writing) return;
+  if(!serverMode||!pendingPayload||writing||conflict||serverVersion==='damaged') return;
   const body=pendingPayload;
   writing=true;
   try{
-    const r=await fetch(API,{method:'POST',headers:{'Content-Type':'application/json'},body});
+    const r=await fetch(saveURL(),{method:'POST',headers:{'Content-Type':'application/json'},body});
+    if(r.status===409||r.status===422){
+      keepConflict(pendingPayload);
+      pendingPayload=null;
+      blockWrites(r.status===422);
+      return;
+    }
     if(!r.ok) throw new Error(r.status);
-    if(pendingPayload===body) pendingPayload=null;
+    serverVersion=JSON.parse(body).savedAt;
+    if(pendingPayload===body){
+      pendingPayload=null;
+      if(localOK) backup(body);
+    }else if(pendingPayload) backup(JSON.stringify({...JSON.parse(pendingPayload),baseVersion:serverVersion}));
     const el=$('saveStatus');
     if(localOK&&/^(⚠|✔ 已实时写入|🌐)/.test(el.textContent)) el.textContent='';
   }catch(e){
-    $('saveStatus').textContent=localOK?'⚠ 服务器断开：改动已存本地备份，自动重试中…':'⚠ 本地和服务器存档均失败，正在重试，请勿关闭页面';
+    $('saveStatus').textContent=localOK?'⚠ 服务端存档失败：改动已存浏览器，自动重试中…':'⚠ 本地和服务器存档均失败，正在重试，请勿关闭页面';
     clearTimeout(saveTimer);
     saveTimer=setTimeout(flushSave,3000);
     return;
@@ -1113,26 +1313,35 @@ function startProbe(){
   if(probeTimer) return;
   probeTimer=setInterval(async()=>{
     try{
-      const r=await fetch(API,{cache:'no-store'}); if(!r.ok) return;
+      const r=await fetch(API,{cache:'no-store'});
+      if(r.status===422){
+        clearInterval(probeTimer); probeTimer=null; serverMode=true;
+        pendingPayload=null; blockWrites(true); return;
+      }
+      if(!r.ok) return;
       const d=await r.json();
       clearInterval(probeTimer); probeTimer=null; serverMode=true;
       if(d&&(!lastSavedAt||(d.savedAt||0)>lastSavedAt)){ restoreSave(d,true,pendingPayload?JSON.parse(pendingPayload):null); undoStack=[]; selSlot=null; renderHeroes(); renderAll(false);
         const el=$('saveStatus'); if(el) el.textContent='🌐 服务器已恢复：载入服务器较新数据'; }
-      else if(!d&&temporaryPool){ temporaryPool=false; lastState=null; save(); }
-      else if(!d||(d.savedAt||0)<lastSavedAt) flushSave();
-      else { pendingPayload=null; $('saveStatus').textContent=''; }
+      else if(!d){ serverVersion=0; temporaryPool=false; lastState=null; save(); }
+      else if((d.savedAt||0)<lastSavedAt) flushSave();
+      else { serverVersion=d.savedAt||0; pendingPayload=null; $('saveStatus').textContent=''; }
     }catch(e){}
   },4000);
 }
 window.addEventListener('pagehide',()=>{
-  if(serverMode&&pendingPayload){ try{ navigator.sendBeacon(API,new Blob([pendingPayload],{type:'text/plain'})); }catch(e){} }
+  if(serverMode&&pendingPayload&&!conflict&&serverVersion!=='damaged'){ try{ navigator.sendBeacon(saveURL(),new Blob([pendingPayload],{type:'text/plain'})); }catch(e){} }
 });
 function applySave(d){
   if(!d||!Array.isArray(d.heroes)) return false;
   renderResult(null);
   plans=Array.isArray(d.plans)?d.plans.filter(p=>typeof p?.name==='string'&&p.names&&p.units):[];
   // length-based safe migration of unit arrays (old 9 entries: idx7=assassin, idx8=flier -> new 8: idx7=flier)
-  d.heroes.forEach(h=>{ if(Array.isArray(h.unit)&&h.unit.length===9) h.unit.splice(7,1); });
+  d.heroes.forEach(h=>{
+    if(Array.isArray(h.unit)&&h.unit.length===9) h.unit.splice(7,1);
+    // Older versions allowed clearing the selected star.
+    h.stars=Math.max(1,Math.min(6,Math.trunc(h.stars)||1));
+  });
   heroes=d.heroes; heroSeq=d.heroSeq||heroes.reduce((m,h)=>Math.max(m,h.id),0)+1;
   fillMissingJobs();
   SLOT_IDS.forEach(s=>{ assign[s]=(d.assign&&d.assign[s]!=null&&heroes.some(h=>h.id===d.assign[s]))?d.assign[s]:null; });
@@ -1156,17 +1365,26 @@ async function boot(){
   let local=null; try{ local=JSON.parse(localStorage.getItem(LS_KEY)); }catch(e){}
   let server=null;
   if(sharedMode){
-    try{ const r=await fetch(API,{cache:'no-store'}); if(r.ok){ server=await r.json(); serverMode=true; } }catch(e){}
+    try{
+      const r=await fetch(API,{cache:'no-store'});
+      if(r.ok){ server=await r.json(); serverMode=true; }
+      else if(r.status===422){ serverMode=true; blockWrites(true); }
+    }catch(e){}
   }else{
     $('archUpdate').disabled=true;
     $('saveStatus').textContent='本地文件模式：仅保存在此浏览器，不同步到共享存档';
   }
   const sT=(server&&server.savedAt)||0, lT=(local&&local.savedAt)||0;
-  const pick=(server&&sT>=lT)?server:local;
-  if(!pick||pick.heroes?.some(h=>!h.jobs?.length)){
-    // Offline mode can still display the classes already recorded in the save.
-    try{ await archLoad(); }catch(e){}
+  if(serverVersion!=='damaged') serverVersion=serverMode?sT:local?.baseVersion??lT;
+  // A stale tab can have a newer wall-clock timestamp but an older parent save.
+  if(server&&lT>sT&&local.baseVersion!==sT){
+    keepConflict(JSON.stringify(local));
+    local=null;
   }
+  if(local) delete local.baseVersion;
+  const pick=server&&(!local||sT>=lT)?server:local;
+  // Load SP labels even when all saved heroes already have their job lists.
+  try{ await archLoad(); }catch(e){}
   if(server||local){
     if(sharedMode&&!serverMode) $('saveStatus').textContent=pick.savedAt===0?'⚠ 暂用本地英雄池，重连后优先载入已有共享存档':'⚠ 服务器未连接：先用本地备份，恢复后同步';
     restoreSave(pick,pick===server,local);
