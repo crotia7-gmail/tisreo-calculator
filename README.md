@@ -6,13 +6,13 @@ The application is a four-file frontend (markup, stylesheet, game-model constant
 
 ## Screenshots
 
-| Four-circle bonuses and locked slots | Hero pool and SP-exclusive classes |
+| Two-column layout and direct swap | Board preview and placement changes |
 | --- | --- |
-| ![Composite circle with two locked slots](docs/shots/board-120.jpg) | ![Hero pool with SP class toggles](docs/shots/pool-120.jpg) |
-| **Class simulation** | **Magic Stone analysis** |
-| ![Suggested placements and required classes](docs/shots/simulation-120.jpg) | ![Individual replacement costs and joint selection](docs/shots/stones-120.jpg) |
-| **Joint replacements** | **Saved layouts and automatic backups** |
-| ![Distinct substitutes and combined bonus changes](docs/shots/joint-120.jpg) | ![Saved placements and restore controls](docs/shots/backups-120.jpg) |
+| ![Two-column layout with direct swap candidates](docs/shots/board-130.jpg) | ![Board preview highlighting changed slots and new contract lines](docs/shots/preview-130.jpg) |
+| **Untrained multi-class evaluation** | **Magic Stone analysis and quick enable** |
+| ![Forced-deployment comparison across class lines](docs/shots/classeval-130.jpg) | ![Per-row class enable, joint selection, and one-click apply](docs/shots/stones-130.jpg) |
+| **Hero pool sorting and filters** | **Saved layouts, JSON export/import and backups** |
+| ![Hero pool with sort modes, deployed filter, and game-ordered unit chips](docs/shots/pool-130.jpg) | ![Saved placements, JSON import/export, and automatic backups](docs/shots/backups-130.jpg) |
 
 ## Running
 
@@ -37,19 +37,23 @@ Without a local catalogue, **添加英雄** opens a manual entry form. For the s
 - **Optimize current circle (`优化本阵`)**: select a circle and click the button beside its tab. Heroes assigned to the other three circles stay in place and are unavailable to this search. The preview shows only the selected circle and its bonus change.
 - **Optimize all four (`优化四阵`)**: search all circles together. This can move heroes between circles to improve the overall layout.
 
-Click **Apply (`应用`)** to use the preview, or **Back (`回到当前`)** to discard it. Use **Undo (`撤销`)** to restore the previous placement after applying. For a one-slot change, click the slot and compare candidates by the displayed change in that circle's bonus.
+Click **Board preview (`棋盘预览`)** to inspect suggested placements directly on the board with changed slots and added contract lines highlighted (press `Esc` or click **退出预览** to return). Click **Apply (`应用`)** to use the suggestion, or **Close (`关闭`)** to discard it. Use **Undo (`撤销`, `Ctrl+Z`)** and **Redo (`重做`, `Ctrl+Y` / `Ctrl+Shift+Z`)** after any edit. For a one-slot change, click the slot to compare unplaced candidates or click a compatible occupied hero (`⇄ 互换` / `→ 调自`) to swap directly with combined three-workshop bonus deltas.
 
 Select an occupied slot and click **Lock slot (`锁定阵位`)** to keep that hero in place during either search and when clearing the board. Unlock the slot before removing the hero or disabling the required class.
 
-In the pool, **Disable (`禁用`)** temporarily removes a hero from recommendations and manual placement without losing stars or class settings. Use **Show disabled only (`只看已禁用`)** to find and re-enable heroes. Both locks and exclusions persist across restarts.
+In the pool, sort by default release order, star rating, or deployed status, filter by **Show deployed only (`只看已上阵`)** or **Show disabled only (`只看已禁用`)**, and filter factions and classes in the in-game filter order. **Disable (`禁用`)** temporarily removes a hero from recommendations and manual placement without losing stars or class settings. Both locks and exclusions persist across restarts.
 
 The results table compares current and suggested heroes side by side. **Show changes only (`只看变动`)** hides unchanged slots. The numbers in parentheses show the bonus change in percentage points.
 
-Search runs in a background worker. **Cancel (`取消计算`)** stops it without applying changes. Editing a placement, hero or optimization objective also cancels the active search. Evaluation counts include repeated layouts.
+Search runs in a background worker using incremental delta scoring, dual-temperature annealing in Composite-priority mode, and full-board pull-and-backfill moves. **Cancel (`取消计算`)** stops it without applying changes. Editing a placement, hero or optimization objective also cancels the active search. Evaluation counts include repeated layouts.
 
-**Magic Stone analysis (`魔导石收益分析`)** appears below an optimization result only when it uses unchecked classes. **当前练度** uses enabled classes only. **普通职业全开** simulates all ordinary classes and keeps enabled SP classes. **全职业含 SP** also simulates unchecked SP-exclusive classes. Each row compares one substitution against the same suggestion in percentage points. Select several rows and choose **联合替换** to search for distinct substitutes from the actual pool while keeping other slots fixed. The three-workshop total counts Composite changes three times. Unfilled slots count as empty.
+**Magic Stone analysis (`魔导石收益分析`)** appears below an optimization result only when it uses unchecked classes. **当前练度** uses enabled classes only. **普通职业全开** simulates all ordinary classes and keeps enabled SP classes. **全职业含 SP** also simulates unchecked SP-exclusive classes. Use **Enable required classes and apply (`启用所需兵种并应用`)** to unlock and apply in one undoable step, or click **启用** on a single row without discarding the suggestion. Select several rows and choose **联合替换** to search for distinct substitutes from the actual pool while keeping other slots fixed. The three-workshop total counts Composite changes three times. Unfilled slots count as empty.
+
+**Untrained multi-class evaluation (`转职评估`)** finds enabled heroes with at least two classes and zero classes checked. It forces each hero onto every compatible unlocked slot per class line, re-optimizes the remaining slots, and compares the resulting gain or minimum loss against the current-training optimal baseline. Each line can be previewed on the board or enabled directly.
 
 **My layouts (`我的方案`)** saves named four-circle layouts and slot requirements. Save the current placement or an unapplied suggestion, then compare bonuses and changed slots before switching. Layouts share the current hero pool, class settings and locks. Resolve any conflicts shown in the table before switching.
+
+**JSON export / import (`导出 JSON` / `导入 JSON`)** lets both `file://` and server users back up or transfer complete saves as dated JSON files, with structure validation and single-step undo on import.
 
 **Automatic backups**: The local server keeps the last 20 replaced saves in `data/backups/`. Open **我的方案 → 自动存档备份** to restore a complete save, including heroes, class selections, placements, locks and layouts. Restoring also backs up the current save. Refresh other open tabs before editing. Direct `file://` mode has no server history.
 
@@ -75,6 +79,7 @@ Newly available classes from catalogue updates are added to existing heroes with
     server.js       local server, watchdog, pack codec, catalogue refresh
     build-exe.js    client package build (Node SEA)
     package.json    npm scripts; no dependencies
+    test/           zero-dependency regression tests (node:test)
     assets.pack     packed portraits, icons, fonts (TLP1 container)
     data/           save, credential, catalogue (not committed)
     docs/shots/     README screenshots
@@ -92,6 +97,7 @@ Only the frontend files, supported assets and the catalogue route are served as 
     npm run pack         rebuild assets.pack (stop the server first)
     npm run unpack       extract assets.pack (stop the server first)
     npm run build:exe    build the client package
+    npm test             run regression tests (node:test)
     npm run lint         style check (ESLint)
     npm run lint:fix     same, applying autofixes
     npm run serve        foreground server (debug)
@@ -107,4 +113,4 @@ Personal data lives in `data/` and is excluded from the repository. Builds stage
 
 ## Development
 
-There is no build step and no test suite. Page changes go in `app.js`, `style.css` or `model.js`; server changes in `server.js`. Style is enforced by ESLint (a dev dependency; the runtime and the client package remain dependency-free): `npm run lint` and `npm run lint:fix`. Domain rules and historical pitfalls are recorded in a local `AGENTS.md` that is intentionally not committed. After server changes, restart both the watchdog and the server process (killing only the server child triggers a respawn); after page changes, reload every open tab, since old pages share the same save.
+There is no build step. Page changes go in `app.js`, `style.css` or `model.js`; server changes in `server.js`. Regression tests live in `test/` using Node's built-in `node:test` runner (`npm test`), and style is enforced by ESLint (a dev dependency; the runtime and the client package remain dependency-free): `npm run lint` and `npm run lint:fix`. Domain rules and historical pitfalls are recorded in a local `AGENTS.md` that is intentionally not committed. After server changes, restart both the watchdog and the server process (killing only the server child triggers a respawn); after page changes, reload every open tab, since old pages share the same save.

@@ -17,6 +17,11 @@
   <div class="left">
     <div id="syncWarning" role="alert" hidden></div>
     <div id="scoreBar"></div>
+    <div id="previewBanner" class="row" hidden>
+      <span>正在预览优化建议（高亮显示变动阵位与新增契约线）</span>
+      <button id="btnBannerApply" class="primary mini">应用</button>
+      <button id="btnBannerExit" class="mini">退出预览</button>
+    </div>
     <div class="row" style="margin-bottom:8px">
       <div class="row" id="tabs"></div>
       <div class="row">
@@ -30,23 +35,87 @@
       <span id="searchNotice" class="hint" role="status"></span>
     </div>
     <div id="board"><svg id="svg" viewBox="0 0 100 100" preserveAspectRatio="none"></svg></div>
-    <div class="card" id="pickerCard" style="margin-top:10px">
-      <h3>当前摆放 <span class="hint">（先点上方格子，再点下方候选）</span></h3>
-      <div id="picker"></div>
-    </div>
     <div class="row" style="margin-top:8px">
       <div class="row">
         <select id="globalJobMode" aria-label="优化职业范围（四阵和本阵共用）"></select>
         <button id="btnOptimize" class="primary">⚡ 优化四阵</button>
       </div>
       <button id="btnPlans" aria-expanded="false" aria-controls="plans">我的方案</button>
+      <button id="btnClassEval" aria-expanded="false" aria-controls="classEval" title="评估拥有至少 2 个职业且尚未启用任何兵种的英雄，逐条测算开启各职业线的收益变化">转职评估</button>
       <button id="btnClear">清空全部</button>
-      <button id="btnUndo" title="Ctrl+Z">↩ 撤销</button>
+      <button id="btnUndo" title="Ctrl+Z" disabled>↩ 撤销</button>
+      <button id="btnRedo" title="Ctrl+Y / Ctrl+Shift+Z" disabled>↪ 重做</button>
+      <button id="btnExport" class="mini" title="导出当前存档为 JSON 文件">导出 JSON</button>
+      <button id="btnImport" class="mini" title="从 JSON 文件导入存档">导入 JSON</button>
+      <input type="file" id="importFile" accept=".json,application/json" hidden>
       <span id="saveStatus" class="hint"></span>
     </div>
     <div class="row hint" style="margin-top:6px">
       <span class="legend"><span>连线：<b style="color:var(--c0)">淡黄=0 条</b><b style="color:var(--c1)">深蓝=1 条</b><b style="color:var(--c2)">蓝=2 条</b><b style="color:var(--c3)">亮青=3 条</b></span></span>
     </div>
+  </div>
+  <div class="right">
+    <div class="card">
+      <h3>优化设置</h3>
+      <p class="hint" id="jobHint" role="status">当前练度：只使用英雄池中已勾选的兵种。本阵和四阵共用此设置。</p>
+      <div class="row">
+        <label><input type="checkbox" id="lexMode" checked> 优先第一阵</label>
+        <label>寻优强度 <select id="saMs"><option value="1200">快速</option><option value="4000" selected>标准</option><option value="12000">强力(约12秒)</option></select></label>
+        <span class="hint">收益相同时，优先保留原阵位。两名英雄互换计为 2 个阵位变动。</span>
+        <span class="hint">加成固定：每条契约 +0.5%、每颗星 +0.1%。勾选＝先最大化「综合之契」，在其不降的前提下再最大化其余三阵之和；不勾＝按 3×综合+木+石+铁 求总产量最大。</span>
+      </div>
+    </div>
+    <div class="card" id="pickerCard">
+      <h3>当前摆放 <span class="hint">（先点左侧格子，再点下方候选或直接互换）</span></h3>
+      <div id="picker"></div>
+    </div>
+    <div class="card" id="result" style="display:none">
+      <h3 class="resultHead">
+        <span id="resultTitle">四阵摆放建议</span>
+        <button id="btnPreview" class="mini" aria-pressed="false">棋盘预览</button>
+        <button id="btnEnableApply" class="primary mini" hidden>启用所需兵种并应用</button>
+        <button id="btnApply" class="primary mini">应用</button>
+        <button id="btnBack" class="mini">关闭</button>
+      </h3>
+      <div id="resultBody"></div>
+    </div>
+    <section class="card" id="stoneAnalysis" hidden>
+      <h3>魔导石收益分析</h3>
+      <div class="hint">仅列出上方建议中未启用的兵种。每行单独换人，变化单位为百分点，综合阵按 3 倍计。无替补时按空位计算。</div>
+      <div class="hint">勾选暂不培养的英雄，联合替换会从当前练度可用的场外英雄中选择不同的替补，其他阵位保持不变。SP 养成成本另计。</div>
+      <div class="row resultSummary"><b id="stoneSummary"></b><label><input type="checkbox" id="stoneFree"> 只看无损替换</label></div>
+      <div class="row" id="stoneActions">
+        <button class="primary mini" id="stoneJoint" disabled>联合替换</button>
+        <button class="mini" id="stoneMissing">全选</button>
+        <button class="mini" id="stoneReset">清除勾选</button>
+        <span class="hint" id="stoneSelection" role="status"></span>
+      </div>
+      <div class="resultTable">
+        <table><thead><tr><th>替换</th><th>阵位</th><th>英雄</th><th>所需兵种</th><th>单人最佳替补</th><th class="num">本阵变化</th><th class="num"><button class="mini" id="stoneSort">三坊合计变化 ↓</button></th><th>操作</th></tr></thead>
+          <tbody id="stoneRows"></tbody>
+        </table>
+      </div>
+    </section>
+    <section class="card" id="classEval" hidden>
+      <h3 class="row">
+        <span>未转职英雄职业线评估</span>
+        <button class="mini" id="recalcClassEval">重新评估</button>
+        <button class="mini" id="closeClassEval">收起</button>
+      </h3>
+      <div class="hint">筛选未禁用、拥有至少 2 个职业且尚未勾选任何兵种的英雄；强制将该英雄按每条职业线上阵并重排其余阵位，与当前练度最优基准对比收益或最小损失。</div>
+      <div class="row resultSummary">
+        <b id="classEvalSummary"></b>
+        <label class="hint"><input type="checkbox" id="classEvalGainOnly"> 只看无损/提升</label>
+        <label class="hint"><input type="checkbox" id="classEvalShowSp" checked> 含 SP 职业</label>
+      </div>
+      <div id="classEvalNotice" class="hint"></div>
+      <div class="resultTable">
+        <table>
+          <thead><tr><th>英雄</th><th>星级</th><th>职业线</th><th>上阵位置</th><th class="num">综合变化</th><th class="num">三坊合计变化</th><th>操作</th></tr></thead>
+          <tbody id="classEvalRows"></tbody>
+        </table>
+      </div>
+    </section>
     <section class="card" id="plans" hidden>
       <h3 class="row">我的方案 <button class="mini" id="closePlans">收起</button></h3>
       <div class="hint">保存四阵英雄和阵位兵种。各方案共用当前英雄池和锁定设置，加成随星级更新。切换前可先保存当前摆法。</div>
@@ -73,39 +142,6 @@
         </div>
       </details>
     </section>
-    <div class="card" id="result" style="margin-top:10px;display:none">
-      <h3><span id="resultTitle">四阵摆放建议</span> <button id="btnApply" style="float:right;padding:2px 10px">应用</button><button id="btnBack" style="float:right;padding:2px 10px;margin-right:6px">回到当前</button></h3>
-      <div id="resultBody"></div>
-    </div>
-    <section class="card" id="stoneAnalysis" hidden>
-      <h3>魔导石收益分析</h3>
-      <div class="hint">仅列出上方建议中未启用的兵种。每行单独换人，变化单位为百分点，综合阵按 3 倍计。无替补时按空位计算。</div>
-      <div class="hint">勾选暂不培养的英雄，联合替换会从当前练度可用的场外英雄中选择不同的替补，其他阵位保持不变。SP 养成成本另计。</div>
-      <div class="row resultSummary"><b id="stoneSummary"></b><label><input type="checkbox" id="stoneFree"> 只看无损替换</label></div>
-      <div class="row" id="stoneActions">
-        <button class="primary mini" id="stoneJoint" disabled>联合替换</button>
-        <button class="mini" id="stoneMissing">全选</button>
-        <button class="mini" id="stoneReset">清除勾选</button>
-        <span class="hint" id="stoneSelection" role="status"></span>
-      </div>
-      <div class="resultTable">
-        <table><thead><tr><th>替换</th><th>阵位</th><th>英雄</th><th>所需兵种</th><th>单人最佳替补</th><th>本阵变化</th><th><button class="mini" id="stoneSort">三坊合计变化 ↓</button></th></tr></thead>
-          <tbody id="stoneRows"></tbody>
-        </table>
-      </div>
-    </section>
-  </div>
-  <div class="right">
-    <div class="card">
-      <h3>优化设置</h3>
-      <p class="hint" id="jobHint" role="status">当前练度：只使用英雄池中已勾选的兵种。本阵和四阵共用此设置。</p>
-      <div class="row">
-        <label><input type="checkbox" id="lexMode" checked> 优先第一阵</label>
-        <label>寻优强度 <select id="saMs"><option value="1200">快速</option><option value="4000" selected>标准</option><option value="12000">强力(约12秒)</option></select></label>
-        <span class="hint">收益相同时，优先保留原阵位。两名英雄互换计为 2 个阵位变动。</span>
-        <span class="hint">加成固定：每条契约 +0.5%、每颗星 +0.1%。勾选＝先最大化「综合之契」，在其不降的前提下再最大化其余三阵之和；不勾＝按 3×综合+木+石+铁 求总产量最大。</span>
-      </div>
-    </div>
   </div>
 </main>
 <div id="searchProgress" class="card" hidden>
@@ -124,8 +160,14 @@
     </h3>
     <div class="row" style="margin-bottom:6px">
       <input type="text" id="searchName" placeholder="搜名字…" style="width:110px">
-        <span class="hint" id="poolCount"></span>
-        <label class="hint"><input type="checkbox" id="onlyExcluded"> 只看已禁用（<span id="excludedCount">0</span>）</label>
+      <select id="poolSort" aria-label="排序方式">
+        <option value="seq">默认排序</option>
+        <option value="stars">星级优先</option>
+        <option value="deployed">已上阵优先</option>
+      </select>
+      <span class="hint" id="poolCount"></span>
+      <label class="hint"><input type="checkbox" id="onlyDeployed"> 只看已上阵</label>
+      <label class="hint"><input type="checkbox" id="onlyExcluded"> 只看已禁用（<span id="excludedCount">0</span>）</label>
       <span class="hint" id="poolLegend" title="头像后的剑形图标表示该英雄已在法阵上阵；悬停图标可查看所在法阵与格子">⚔ 已上阵</span>
       <button id="btnFilterClear" class="mini">清除过滤</button>
     </div>

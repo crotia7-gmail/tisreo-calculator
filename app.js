@@ -1,11 +1,11 @@
 // Application logic: state, scoring, optimizer, rendering, dialogs, persistence, archive, themes.
-/* global UNITS, TAG_NAMES, TAG_ICONS, CIRCLES, SLOT_IDS, SLOT_CIRCLE, UNIT_ALIAS, SP_ONLY, campIdx, unitIdx */
+/* global UNITS, UNIT_ORDER, TAG_NAMES, TAG_ICONS, CIRCLES, SLOT_IDS, SLOT_CIRCLE, UNIT_ALIAS, SP_ONLY, campIdx, unitIdx */
 /* ================= state ================= */
 let tagNames = [...TAG_NAMES];
 let heroes = [];   // {id,name,stars,tags:[bool×12],unit:[bool×9]}
 let heroSeq=1, selSlot=null, curCircle=0;
 let filterTags=new Set(), filterUnits=new Set(); // multi-select filters: OR within group, AND across groups
-let undoStack=[], searchQ='';
+let undoStack=[], redoStack=[], searchQ='', boardPreview=false, classEvalState=null;
 let slotUnit = {}; SLOT_IDS.forEach(s=>slotUnit[s]=CIRCLES[SLOT_CIRCLE[s]].unitDef[s]);
 let assign = {}; SLOT_IDS.forEach(s=>assign[s]=null);
 let lockedSlots=new Set();
@@ -26,7 +26,7 @@ const SVG={
 };
 let AVA_INDEX={};
 let ICON_INDEX={};
-const avaSrc=name=>AVA_INDEX[name]?('assets/avatars/'+AVA_INDEX[name]):'';
+const avaSrc=name=>Object.hasOwn(AVA_INDEX,name)?('assets/avatars/'+AVA_INDEX[name]):'';
 function avaImg(name,size,cls){
   const s=avaSrc(name); if(!s) return null;
   const img=document.createElement('img'); img.src=s; img.className=cls||'ava';
@@ -48,11 +48,12 @@ document.addEventListener('error',e=>{
   if(e.target instanceof HTMLImageElement&&e.target.hasAttribute('data-hide-broken')) e.target.remove();
 },true);
 const heroTipHTML=h=>`${avaSrc(h.name)?`<img src="${escAttr(avaSrc(h.name))}" style="width:28px;height:28px;border-radius:0;object-fit:cover;float:left;margin-right:8px" data-hide-broken>`:''}<div class="tipName">${escAttr(h.name)}</div><div class="tipStars">${Array.from({length:6},(_,i)=>starIcon(i<h.stars)).join('')}</div><div>阵营：${escAttr(tagNames.filter((n,i)=>h.tags[i]).join('、')||'无')}</div><div>兵种：${escAttr(UNITS.filter((u,i)=>h.unit[i]).map(u=>u.n).join('、')||'无')}</div>${h.dropped&&h.dropped.length?`<div class="hint">未纳入：${escAttr(h.dropped.join('、'))}（四阵均无此要求）</div>`:''}`;
-const escAttr=s=>s.replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');
+const escAttr=s=>String(s??'').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');
+const roundTenth=x=>Math.round(x*10)/10||0;
 const wLine=()=>0.5; // weights fixed (customization removed 2026-12)
 const wStar=()=>0.1;
 const lex=()=>$('lexMode').checked;
-const icon=(i,s)=>ICON_INDEX.camp&&ICON_INDEX.camp[i]?`<img class="icn" src="assets/icons/${ICON_INDEX.camp[i]}" width="${s}" height="${s}" title="${tagNames[i]}" alt="${tagNames[i]}">`:`<svg class="icn" viewBox="0 0 24 24" width="${s}" height="${s}" title="${tagNames[i]}">${TAG_ICONS[i]}</svg>`;
+const icon=(i,s)=>{ const n=escAttr(tagNames[i]); return ICON_INDEX.camp&&ICON_INDEX.camp[i]?`<img class="icn" src="assets/icons/${ICON_INDEX.camp[i]}" width="${s}" height="${s}" title="${n}" alt="${n}">`:`<svg class="icn" viewBox="0 0 24 24" width="${s}" height="${s}" title="${n}">${TAG_ICONS[i]}</svg>`; };
 const unitIcon=(u,s)=>ICON_INDEX.unit&&ICON_INDEX.unit[u]?`<img class="icn" src="assets/icons/${ICON_INDEX.unit[u]}" width="${s}" height="${s}" title="${UNITS[u].n}" alt="${UNITS[u].n}">`:`<svg class="icn" viewBox="0 0 24 24" width="${s}" height="${s}" title="${UNITS[u].n}">${UNITS[u].c}</svg>`; // official tile icons (final choice; built-in square base is the official look)
 
 /* ================= scoring ================= */
@@ -74,167 +75,724 @@ function scoreAll(a){
   return { per, goal, total3:3*per[0].bonus+rest };
 }
 
-/* ================= optimizer (multi-start hill climb, cross-circle exclusivity) ================= */
+/* ================= optimizer (incremental delta scoring, multi-start + SA) ================= */
 function eligibleFor(slot){ return heroes.filter(h=>!h.excluded&&h.unit[slotUnit[slot]]); }
-// Each worker owns a fresh snapshot. Dense indices stay local even for sparse save IDs.
-function indexSearch(count,filter){
-  const candidates=new Map();
-  for(const s of SLOT_IDS){
-    const unit=slotUnit[s];
-    if(!candidates.has(unit)) candidates.set(unit,filter(s));
+function evalSearchGoal(cirT,changes,circleId,isLex){
+  if(circleId!==null) return cirT[circleId]*1000-changes;
+  const rest=cirT[1]+cirT[2]+cirT[3];
+  if(isLex) return cirT[0]*10000000+rest*1000-changes;
+  return (3*cirT[0]+rest)*1000-changes;
+}
+function buildSearchModel(circleId){
+  const N=SLOT_IDS.length;
+  const H=heroes.length;
+  const slotIndex=new Map();
+  for(let i=0;i<N;i++) slotIndex.set(SLOT_IDS[i],i);
+  const idToIdx=new Map();
+  const idxToId=new Array(H);
+  const heroStars=new Int8Array(H);
+  const heroUnitMask=new Uint16Array(H);
+  for(let i=0;i<H;i++){
+    const h=heroes[i];
+    idToIdx.set(h.id,i);
+    idxToId[i]=h.id;
+    heroStars[i]=h.stars;
+    if(!h.excluded){
+      let mask=0;
+      for(let u=0;u<h.unit.length;u++) if(h.unit[u]) mask|=1<<u;
+      heroUnitMask[i]=mask;
+    }
   }
-  const n=heroes.length;
-  const lines=new Uint8Array(n*n);
-  for(let i=0;i<n;i++){
-    heroes[i].searchIndex=i;
+  const pairLines=new Uint8Array(H*H);
+  for(let i=0;i<H;i++){
     for(let j=0;j<=i;j++){
-      lines[i*n+j]=lines[j*n+i]=count(heroes[i],heroes[j]);
+      const n=sharedCount(heroes[i],heroes[j]);
+      pairLines[i*H+j]=n;
+      pairLines[j*H+i]=n;
+    }
+  }
+  const slotReq=new Uint8Array(N);
+  const slotCir=new Uint8Array(N);
+  const adjList=Array.from({length:N},()=>[]);
+  const adjMat=new Uint8Array(N*N);
+  const allEdges=[];
+  for(const c of CIRCLES){
+    for(const e of c.edges){
+      const [s1,s2]=e.split('|');
+      const i1=slotIndex.get(s1), i2=slotIndex.get(s2);
+      adjList[i1].push(i2);
+      adjList[i2].push(i1);
+      adjMat[i1*N+i2]=1;
+      adjMat[i2*N+i1]=1;
+      allEdges.push([i1,i2,c.id]);
+    }
+  }
+  const slotAdj=adjList.map(a=>Uint8Array.from(a));
+  const slotCands=new Array(N);
+  for(let i=0;i<N;i++){
+    const s=SLOT_IDS[i];
+    slotReq[i]=slotUnit[s];
+    slotCir[i]=SLOT_CIRCLE[s];
+    const bit=1<<slotReq[i];
+    const list=[];
+    for(let hi=0;hi<H;hi++) if(heroUnitMask[hi]&bit) list.push(hi);
+    slotCands[i]=Int16Array.from(list);
+  }
+  const scope=circleId===null?SLOT_IDS:CIRCLES[circleId].slots;
+  const unlockedArr=[];
+  const unlockedMask=new Uint8Array(N);
+  for(const s of scope){
+    if(!lockedSlots.has(s)){
+      const si=slotIndex.get(s);
+      unlockedArr.push(si);
+      unlockedMask[si]=1;
+    }
+  }
+  const unlocked=Uint8Array.from(unlockedArr);
+  const heroCompatSlots=new Array(H);
+  for(let hi=0;hi<H;hi++){
+    const mask=heroUnitMask[hi];
+    const cs=[];
+    for(let k=0;k<unlocked.length;k++){
+      const si=unlocked[k];
+      if(mask&(1<<slotReq[si])) cs.push(si);
+    }
+    heroCompatSlots[hi]=Uint8Array.from(cs);
+  }
+  const origState=new Int16Array(N).fill(-1);
+  for(let i=0;i<N;i++){
+    const id=assign[SLOT_IDS[i]];
+    if(id!=null&&idToIdx.has(id)) origState[i]=idToIdx.get(id);
+  }
+  const lockedState=new Int16Array(origState);
+  for(let k=0;k<unlocked.length;k++) lockedState[unlocked[k]]=-1;
+  const lockedUsed=new Uint8Array(H);
+  for(let i=0;i<N;i++) if(!unlockedMask[i]&&lockedState[i]>=0) lockedUsed[lockedState[i]]=1;
+  const startState=new Int16Array(lockedState);
+  const startUsed=new Uint8Array(lockedUsed);
+  for(let k=0;k<unlocked.length;k++){
+    const si=unlocked[k], hi=origState[si];
+    if(hi>=0&&(heroUnitMask[hi]&(1<<slotReq[si]))&&!startUsed[hi]){
+      startState[si]=hi;
+      startUsed[hi]=1;
     }
   }
   return {
-    eligibleFor:s=>candidates.get(slotUnit[s]),
-    sharedCount:(a,b)=>lines[a.searchIndex*n+b.searchIndex],
+    N, H, idxToId, heroStars, heroUnitMask, pairLines,
+    slotReq, slotCir, slotAdj, adjMat, allEdges, slotCands,
+    scope, unlocked, heroCompatSlots, origState, lockedState, lockedUsed, startState,
+    tmpCands:new Int16Array(H),
+    tmpFilled:new Uint8Array(unlocked.length),
+    tmpEmpty:new Uint8Array(unlocked.length),
   };
 }
-function randomFill(slots,locked){
-  const a={...locked}, used=new Set(Object.values(locked));
-  for(const s of [...slots].sort(()=>Math.random()-0.5)){
-    const c=eligibleFor(s).filter(h=>!used.has(h.id));
-    if(c.length){ const h=c[Math.floor(Math.random()*c.length)]; a[s]=h.id; used.add(h.id); } else a[s]=null;
+function initSearchState(m,srcSt,st,used,cirT){
+  st.set(srcSt);
+  used.fill(0);
+  cirT.fill(0);
+  const {N,H,heroStars,slotCir,pairLines,allEdges,unlocked,origState}=m;
+  for(let i=0;i<N;i++){
+    const hi=st[i];
+    if(hi>=0){
+      used[hi]=1;
+      cirT[slotCir[i]]+=heroStars[hi];
+    }
   }
-  return a;
+  for(let e=0;e<allEdges.length;e++){
+    const edge=allEdges[e];
+    const h1=st[edge[0]], h2=st[edge[1]];
+    if(h1>=0&&h2>=0) cirT[edge[2]]+=5*pairLines[h1*H+h2];
+  }
+  let changes=0;
+  for(let k=0;k<unlocked.length;k++){
+    const si=unlocked[k];
+    if(st[si]!==origState[si]) changes++;
+  }
+  return changes;
 }
-function hillClimb(a0,slots,score){
-  let a={...a0}, cur=score(a), improved=true;
-  while(improved){
-    improved=false; let bestDelta=0, best=null;
-    const filled=slots.filter(s=>a[s]!=null);
-    for(let i=0;i<filled.length;i++) for(let j=i+1;j<filled.length;j++){
-      const s1=filled[i], s2=filled[j];
-      const h1=heroById(a[s1]), h2=heroById(a[s2]);
-      if(!h1.unit[slotUnit[s2]]||!h2.unit[slotUnit[s1]]) continue;
-      const t={...a}; t[s1]=h2.id; t[s2]=h1.id;
-      const d=score(t)-cur;
-      if(d>bestDelta+1e-9){bestDelta=d;best=t;}
+function deltaReplace(m,st,si,newH){
+  const oldH=st[si];
+  const {H,heroStars,slotAdj,pairLines}=m;
+  let dT=(newH>=0?heroStars[newH]:0)-(oldH>=0?heroStars[oldH]:0);
+  const adj=slotAdj[si];
+  const newRow=newH>=0?newH*H:-1;
+  const oldRow=oldH>=0?oldH*H:-1;
+  for(let k=0;k<adj.length;k++){
+    const nb=st[adj[k]];
+    if(nb>=0){
+      if(newRow>=0) dT+=5*pairLines[newRow+nb];
+      if(oldRow>=0) dT-=5*pairLines[oldRow+nb];
     }
-    const used=new Set(Object.values(a).filter(x=>x));
-    for(const s of slots){
-      for(const h of eligibleFor(s).filter(h=>!used.has(h.id))){
-        const t={...a}; t[s]=h.id;
-        const d=score(t)-cur;
-        if(d>bestDelta+1e-9){bestDelta=d;best=t;}
-      }
-      if(a[s]!=null){ const t={...a}; t[s]=null; const d=score(t)-cur; if(d>bestDelta+1e-9){bestDelta=d;best=t;} }
-    }
-    if(best){ a=best; cur+=bestDelta; improved=true; }
   }
-  return {a,cur};
+  return dT;
+}
+function deltaSwap(m,st,s1,s2,out){
+  const h1=st[s1], h2=st[s2];
+  const {H,heroStars,slotAdj,pairLines}=m;
+  let dT1=heroStars[h2]-heroStars[h1];
+  let dT2=-dT1;
+  const r1=h1*H, r2=h2*H;
+  const adj1=slotAdj[s1];
+  for(let k=0;k<adj1.length;k++){
+    const nbs=adj1[k];
+    if(nbs===s2) continue;
+    const nb=st[nbs];
+    if(nb>=0) dT1+=5*(pairLines[r2+nb]-pairLines[r1+nb]);
+  }
+  const adj2=slotAdj[s2];
+  for(let k=0;k<adj2.length;k++){
+    const nbs=adj2[k];
+    if(nbs===s1) continue;
+    const nb=st[nbs];
+    if(nb>=0) dT2+=5*(pairLines[r1+nb]-pairLines[r2+nb]);
+  }
+  out[0]=dT1; out[1]=dT2;
+}
+function deltaTransfer(m,st,s1,s2,h3,out){
+  const h1=st[s1], h2=st[s2];
+  const {N,H,heroStars,slotAdj,adjMat,pairLines}=m;
+  let dT1=(h3>=0?heroStars[h3]:0)-heroStars[h1];
+  let dT2=heroStars[h1]-(h2>=0?heroStars[h2]:0);
+  const r1=h1*H, r2=h2>=0?h2*H:-1, r3=h3>=0?h3*H:-1;
+  const adj1=slotAdj[s1];
+  for(let k=0;k<adj1.length;k++){
+    const nbs=adj1[k];
+    if(nbs===s2) continue;
+    const nb=st[nbs];
+    if(nb>=0){
+      if(r3>=0) dT1+=5*pairLines[r3+nb];
+      dT1-=5*pairLines[r1+nb];
+    }
+  }
+  const adj2=slotAdj[s2];
+  for(let k=0;k<adj2.length;k++){
+    const nbs=adj2[k];
+    if(nbs===s1) continue;
+    const nb=st[nbs];
+    if(nb>=0){
+      dT2+=5*pairLines[r1+nb];
+      if(r2>=0) dT2-=5*pairLines[r2+nb];
+    }
+  }
+  if(adjMat[s1*N+s2]){
+    if(r3>=0) dT1+=5*pairLines[r3+h1];
+    if(r2>=0) dT1-=5*pairLines[r1+h2];
+  }
+  out[0]=dT1; out[1]=dT2;
+}
+function randomFillFast(m,st,used,cirT){
+  const {unlocked,slotCands,tmpCands}=m;
+  st.set(m.lockedState);
+  used.set(m.lockedUsed);
+  const order=Uint8Array.from(unlocked);
+  for(let i=order.length-1;i>0;i--){
+    const j=Math.floor(Math.random()*(i+1));
+    const t=order[i]; order[i]=order[j]; order[j]=t;
+  }
+  for(let k=0;k<order.length;k++){
+    const si=order[k], cands=slotCands[si];
+    let cnt=0;
+    for(let i=0;i<cands.length;i++){
+      const hi=cands[i];
+      if(!used[hi]) tmpCands[cnt++]=hi;
+    }
+    if(cnt){
+      const pick=tmpCands[Math.floor(Math.random()*cnt)];
+      st[si]=pick; used[pick]=1;
+    }
+  }
+  return initSearchState(m,st,st,used,cirT);
+}
+function greedyFillFast(m,st,used,cirT,circleId,isLex,stats){
+  const {unlocked,slotCands,slotCir,origState}=m;
+  let changes=initSearchState(m,m.lockedState,st,used,cirT);
+  const order=Uint8Array.from(unlocked);
+  for(let i=order.length-1;i>0;i--){
+    const j=Math.floor(Math.random()*(i+1));
+    const t=order[i]; order[i]=order[j]; order[j]=t;
+  }
+  for(let k=0;k<order.length;k++){
+    const si=order[k], ci=slotCir[si], cands=slotCands[si];
+    let bestH=-1, bestDT=0, bestDCh=0;
+    let bestGoal=evalSearchGoal(cirT,changes,circleId,isLex);
+    const oldCh=st[si]!==origState[si]?1:0;
+    for(let i=0;i<cands.length;i++){
+      const hi=cands[i];
+      if(used[hi]) continue;
+      stats.evals++;
+      const dT=deltaReplace(m,st,si,hi);
+      const dCh=(hi!==origState[si]?1:0)-oldCh;
+      cirT[ci]+=dT;
+      const g=evalSearchGoal(cirT,changes+dCh,circleId,isLex);
+      cirT[ci]-=dT;
+      if(g>bestGoal){ bestGoal=g; bestH=hi; bestDT=dT; bestDCh=dCh; }
+    }
+    if(bestH>=0){
+      st[si]=bestH; used[bestH]=1;
+      cirT[ci]+=bestDT; changes+=bestDCh;
+    }
+  }
+  return changes;
+}
+function hillClimbFast(m,st,used,cirT,changes,circleId,isLex,stats){
+  const {unlocked,slotCands,slotCir,slotReq,heroUnitMask,heroCompatSlots,origState,tmpFilled}=m;
+  const K=unlocked.length;
+  const dOut=new Int32Array(2);
+  const bestBackfill=new Int16Array(K);
+  let curGoal=evalSearchGoal(cirT,changes,circleId,isLex);
+  let improved=true;
+  while(improved){
+    improved=false;
+    let bestType=0, bestS1=-1, bestS2=-1, bestH=-1;
+    let bestDT1=0, bestDT2=0, bestDCh=0, bestGoal=curGoal;
+    let fCnt=0;
+    for(let k=0;k<K;k++) if(st[unlocked[k]]>=0) tmpFilled[fCnt++]=unlocked[k];
+
+    // 1. Bidirectional swaps between filled slots
+    for(let i=0;i<fCnt;i++){
+      const s1=tmpFilled[i], h1=st[s1], c1=slotCir[s1], m1=heroUnitMask[h1], r1=1<<slotReq[s1];
+      const o1=origState[s1];
+      for(let j=i+1;j<fCnt;j++){
+        const s2=tmpFilled[j], h2=st[s2];
+        if(!(m1&(1<<slotReq[s2]))||!(heroUnitMask[h2]&r1)) continue;
+        stats.evals++;
+        deltaSwap(m,st,s1,s2,dOut);
+        const c2=slotCir[s2], o2=origState[s2];
+        const dCh=((h2!==o1?1:0)-(h1!==o1?1:0))+((h1!==o2?1:0)-(h2!==o2?1:0));
+        cirT[c1]+=dOut[0]; cirT[c2]+=dOut[1];
+        const g=evalSearchGoal(cirT,changes+dCh,circleId,isLex);
+        cirT[c1]-=dOut[0]; cirT[c2]-=dOut[1];
+        if(g>bestGoal){
+          bestGoal=g; bestType=1; bestS1=s1; bestS2=s2;
+          bestDT1=dOut[0]; bestDT2=dOut[1]; bestDCh=dCh;
+        }
+      }
+    }
+
+    // 2. Single-slot replacement (also caches best bench backfill for each slot)
+    for(let k=0;k<K;k++){
+      const si=unlocked[k], oldH=st[si], ci=slotCir[si], os=origState[si];
+      const oldCh=oldH!==os?1:0;
+      const cands=slotCands[si];
+      let slotBestH=-1, slotBestDT=-1e9;
+      for(let i=0;i<cands.length;i++){
+        const hi=cands[i];
+        if(used[hi]) continue;
+        stats.evals++;
+        const dT=deltaReplace(m,st,si,hi);
+        if(dT>slotBestDT){ slotBestDT=dT; slotBestH=hi; }
+        const dCh=(hi!==os?1:0)-oldCh;
+        cirT[ci]+=dT;
+        const g=evalSearchGoal(cirT,changes+dCh,circleId,isLex);
+        cirT[ci]-=dT;
+        if(g>bestGoal){
+          bestGoal=g; bestType=2; bestS1=si; bestH=hi;
+          bestDT1=dT; bestDCh=dCh;
+        }
+      }
+      bestBackfill[k]=slotBestH;
+      if(oldH>=0){
+        stats.evals++;
+        const dT=deltaReplace(m,st,si,-1);
+        const dCh=(-1!==os?1:0)-oldCh;
+        cirT[ci]+=dT;
+        const g=evalSearchGoal(cirT,changes+dCh,circleId,isLex);
+        cirT[ci]-=dT;
+        if(g>bestGoal){
+          bestGoal=g; bestType=2; bestS1=si; bestH=-1;
+          bestDT1=dT; bestDCh=dCh;
+        }
+      }
+    }
+
+    // 3. Pull + best bench backfill (and move to empty slot)
+    for(let k=0;k<K;k++){
+      const s1=unlocked[k], h1=st[s1];
+      if(h1<0) continue;
+      const c1=slotCir[s1], o1=origState[s1];
+      const h3=bestBackfill[k];
+      const compat=heroCompatSlots[h1];
+      for(let j=0;j<compat.length;j++){
+        const s2=compat[j];
+        if(s2===s1) continue;
+        const h2=st[s2], c2=slotCir[s2], o2=origState[s2];
+        // Skip direct swaps already checked when h2 fits s1 and no bench hero improves it
+        stats.evals++;
+        deltaTransfer(m,st,s1,s2,h3,dOut);
+        const dCh=((h3!==o1?1:0)-(h1!==o1?1:0))+((h1!==o2?1:0)-(h2!==o2?1:0));
+        cirT[c1]+=dOut[0]; cirT[c2]+=dOut[1];
+        const g=evalSearchGoal(cirT,changes+dCh,circleId,isLex);
+        cirT[c1]-=dOut[0]; cirT[c2]-=dOut[1];
+        if(g>bestGoal){
+          bestGoal=g; bestType=3; bestS1=s1; bestS2=s2; bestH=h3;
+          bestDT1=dOut[0]; bestDT2=dOut[1]; bestDCh=dCh;
+        }
+      }
+    }
+
+    if(bestType){
+      if(bestType===1){
+        const h1=st[bestS1], h2=st[bestS2];
+        st[bestS1]=h2; st[bestS2]=h1;
+        cirT[slotCir[bestS1]]+=bestDT1; cirT[slotCir[bestS2]]+=bestDT2;
+      } else if(bestType===2){
+        const oldH=st[bestS1];
+        if(oldH>=0) used[oldH]=0;
+        st[bestS1]=bestH;
+        if(bestH>=0) used[bestH]=1;
+        cirT[slotCir[bestS1]]+=bestDT1;
+      } else {
+        const h1=st[bestS1], h2=st[bestS2];
+        if(h2>=0) used[h2]=0;
+        st[bestS2]=h1;
+        st[bestS1]=bestH;
+        if(bestH>=0) used[bestH]=1;
+        cirT[slotCir[bestS1]]+=bestDT1; cirT[slotCir[bestS2]]+=bestDT2;
+      }
+      changes+=bestDCh;
+      curGoal=bestGoal;
+      improved=true;
+    }
+  }
+  return {changes,goal:curGoal};
+}
+function annealFast(m,seedSt,ms,circleId,isLex,stats){
+  const {N,H,unlocked,slotCands,slotCir,slotReq,slotAdj,heroUnitMask,heroCompatSlots,
+    pairLines,origState,tmpCands,tmpFilled,tmpEmpty}=m;
+  const K=unlocked.length;
+  const st=new Int16Array(N);
+  const used=new Uint8Array(H);
+  const cirT=new Int32Array(4);
+  const bestSt=new Int16Array(N);
+  const dOut=new Int32Array(2);
+  let changes=initSearchState(m,seedSt,st,used,cirT);
+  let bestGoal=evalSearchGoal(cirT,changes,circleId,isLex);
+  bestSt.set(st);
+
+  const pickBench=(si)=>{
+    const cands=slotCands[si];
+    let cnt=0;
+    for(let i=0;i<cands.length;i++){
+      const hi=cands[i];
+      if(!used[hi]) tmpCands[cnt++]=hi;
+    }
+    if(!cnt) return -1;
+    if(Math.random()<0.5){
+      const adj=slotAdj[si];
+      let bestH=tmpCands[0], bestS=-1;
+      for(let i=0;i<cnt;i++){
+        const hi=tmpCands[i], row=hi*H;
+        let sc=0;
+        for(let a=0;a<adj.length;a++){
+          const nb=st[adj[a]];
+          if(nb>=0) sc+=pairLines[row+nb];
+        }
+        if(sc>bestS){ bestS=sc; bestH=hi; }
+      }
+      return bestH;
+    }
+    return tmpCands[Math.floor(Math.random()*cnt)];
+  };
+
+  const end=Date.now()+ms;
+  const tStart=(circleId===null&&!isLex)?1.2:0.6;
+  const tMin=0.004;
+  let T=tStart, T0=0.6;
+
+  const shouldAccept=(dCir0,dCirRest,dCh)=>{
+    const dChPct=-dCh*0.0001;
+    if(circleId!==null){
+      const d=(dCir0+dCirRest)*0.1+dChPct;
+      return d>=0||Math.random()<Math.exp(d/T);
+    }
+    if(!isLex){
+      const d=(3*dCir0+dCirRest)*0.1+dChPct;
+      return d>=0||Math.random()<Math.exp(d/T);
+    }
+    // Lexicographic mode: evaluate circle 0 and the other 3 circles on matched scales.
+    if(dCir0>0) return true;
+    if(dCir0===0){
+      const d=dCirRest*0.1+dChPct;
+      return d>=0||Math.random()<Math.exp(d/T);
+    }
+    let p=Math.exp((dCir0*0.1)/T0);
+    if(dCirRest<0) p*=Math.exp((dCirRest*0.1)/(T*2));
+    return Math.random()<p;
+  };
+
+  while(Date.now()<end){
+    for(let step=0;step<500;step++){
+      let fCnt=0, eCnt=0;
+      for(let k=0;k<K;k++){
+        const si=unlocked[k];
+        if(st[si]>=0) tmpFilled[fCnt++]=si;
+        else tmpEmpty[eCnt++]=si;
+      }
+      const r=Math.random();
+      if(r<0.35){
+        // Branch 1: replace a slot with an unused bench hero
+        const si=unlocked[Math.floor(Math.random()*K)];
+        const pick=pickBench(si);
+        if(pick<0) continue;
+        stats.evals++;
+        const oldH=st[si], ci=slotCir[si], os=origState[si];
+        const dT=deltaReplace(m,st,si,pick);
+        const dCh=(pick!==os?1:0)-(oldH!==os?1:0);
+        const d0=ci===0?dT:0, dRest=ci===0?0:dT;
+        if(shouldAccept(d0,dRest,dCh)){
+          if(oldH>=0) used[oldH]=0;
+          st[si]=pick; used[pick]=1;
+          cirT[ci]+=dT; changes+=dCh;
+          const g=evalSearchGoal(cirT,changes,circleId,isLex);
+          if(g>bestGoal){ bestGoal=g; bestSt.set(st); }
+        }
+      } else if(r<0.65 && fCnt>1){
+        // Branch 2: bidirectional swap between two filled slots
+        const s1=tmpFilled[Math.floor(Math.random()*fCnt)];
+        const s2=tmpFilled[Math.floor(Math.random()*fCnt)];
+        if(s1===s2) continue;
+        const h1=st[s1], h2=st[s2];
+        if(!(heroUnitMask[h1]&(1<<slotReq[s2]))||!(heroUnitMask[h2]&(1<<slotReq[s1]))) continue;
+        stats.evals++;
+        deltaSwap(m,st,s1,s2,dOut);
+        const c1=slotCir[s1], c2=slotCir[s2], o1=origState[s1], o2=origState[s2];
+        const dCh=((h2!==o1?1:0)-(h1!==o1?1:0))+((h1!==o2?1:0)-(h2!==o2?1:0));
+        const d0=(c1===0?dOut[0]:0)+(c2===0?dOut[1]:0);
+        const dRest=(c1===0?0:dOut[0])+(c2===0?0:dOut[1]);
+        if(shouldAccept(d0,dRest,dCh)){
+          st[s1]=h2; st[s2]=h1;
+          cirT[c1]+=dOut[0]; cirT[c2]+=dOut[1]; changes+=dCh;
+          const g=evalSearchGoal(cirT,changes,circleId,isLex);
+          if(g>bestGoal){ bestGoal=g; bestSt.set(st); }
+        }
+      } else if(fCnt>0 && (eCnt===0 || r<0.92)){
+        // Branch 3: pull h1 from s1 into compatible s2, bench old s2, backfill s1 from bench
+        const s1=tmpFilled[Math.floor(Math.random()*fCnt)];
+        const h1=st[s1];
+        const compat=heroCompatSlots[h1];
+        if(compat.length<2) continue;
+        const s2=compat[Math.floor(Math.random()*compat.length)];
+        if(s2===s1) continue;
+        const h3=pickBench(s1);
+        stats.evals++;
+        deltaTransfer(m,st,s1,s2,h3,dOut);
+        const h2=st[s2], c1=slotCir[s1], c2=slotCir[s2], o1=origState[s1], o2=origState[s2];
+        const dCh=((h3!==o1?1:0)-(h1!==o1?1:0))+((h1!==o2?1:0)-(h2!==o2?1:0));
+        const d0=(c1===0?dOut[0]:0)+(c2===0?dOut[1]:0);
+        const dRest=(c1===0?0:dOut[0])+(c2===0?0:dOut[1]);
+        if(shouldAccept(d0,dRest,dCh)){
+          if(h2>=0) used[h2]=0;
+          st[s2]=h1; st[s1]=h3;
+          if(h3>=0) used[h3]=1;
+          cirT[c1]+=dOut[0]; cirT[c2]+=dOut[1]; changes+=dCh;
+          const g=evalSearchGoal(cirT,changes,circleId,isLex);
+          if(g>bestGoal){ bestGoal=g; bestSt.set(st); }
+        }
+      } else if(fCnt>0 && eCnt>0){
+        // Branch 4: move filled hero to an empty compatible slot
+        const s1=tmpFilled[Math.floor(Math.random()*fCnt)];
+        const h1=st[s1], m1=heroUnitMask[h1];
+        const s2=tmpEmpty[Math.floor(Math.random()*eCnt)];
+        if(!(m1&(1<<slotReq[s2]))) continue;
+        stats.evals++;
+        deltaTransfer(m,st,s1,s2,-1,dOut);
+        const c1=slotCir[s1], c2=slotCir[s2], o1=origState[s1], o2=origState[s2];
+        const dCh=((-1!==o1?1:0)-(h1!==o1?1:0))+((h1!==o2?1:0)-(-1!==o2?1:0));
+        const d0=(c1===0?dOut[0]:0)+(c2===0?dOut[1]:0);
+        const dRest=(c1===0?0:dOut[0])+(c2===0?0:dOut[1]);
+        if(shouldAccept(d0,dRest,dCh)){
+          st[s2]=h1; st[s1]=-1;
+          cirT[c1]+=dOut[0]; cirT[c2]+=dOut[1]; changes+=dCh;
+          const g=evalSearchGoal(cirT,changes,circleId,isLex);
+          if(g>bestGoal){ bestGoal=g; bestSt.set(st); }
+        }
+      }
+    }
+    T*=0.97; T0*=0.97;
+    if(T<tMin){ T=tStart; T0=0.6; }
+  }
+  return {st:bestSt,goal:bestGoal};
 }
 function optimize(circleId,ms){
-  const scope=circleId===null?SLOT_IDS:CIRCLES[circleId].slots;
-  const slots=scope.filter(s=>!lockedSlots.has(s));
-  let evaluations=0;
-  if(!slots.length) return {assign:{...assign},slots:scope,circleId,evaluations};
-  const score=a=>{
-    evaluations++;
-    const gain=circleId===null?scoreAll(a).goal:circleDetail(a,circleId).bonus;
-    // Even 28 changed slots cost less than one 0.1-point gain. Keep this
-    // tie-break local to search so displayed bonuses and annealing scale stay intact.
-    let changes=0;
-    for(const s of slots) if(a[s]!==assign[s]) changes++;
-    return gain-changes*0.0001;
+  const m=buildSearchModel(circleId);
+  if(!m.unlocked.length) return {assign:{...assign},slots:m.scope,circleId,evaluations:0};
+  const hasAnyCand=m.unlocked.some(si=>m.slotCands[si].length>0);
+  if(!hasAnyCand){
+    const out={};
+    for(let i=0;i<m.N;i++) out[SLOT_IDS[i]]=m.startState[i]>=0?m.idxToId[m.startState[i]]:null;
+    return {assign:out,slots:m.scope,circleId,evaluations:0};
+  }
+  const isLex=lex();
+  const stats={evals:0};
+  const st=new Int16Array(m.N);
+  const used=new Uint8Array(m.H);
+  const cirT=new Int32Array(4);
+  const bestSt=new Int16Array(m.startState);
+  let changes=initSearchState(m,m.startState,st,used,cirT);
+  let bestGoal=evalSearchGoal(cirT,changes,circleId,isLex);
+  const take=(candSt,candGoal)=>{
+    if(candGoal>bestGoal){ bestGoal=candGoal; bestSt.set(candSt); }
   };
-  const locked={...assign};
-  for(const s of slots) locked[s]=null;
-  const start={...locked}, used=new Set(Object.values(locked));
-  for(const s of slots){
-    const h=heroById(assign[s]);
-    if(h&&!h.excluded&&h.unit[slotUnit[s]]&&!used.has(h.id)){ start[s]=h.id; used.add(h.id); }
-  }
-  // time-budget scheduling: multi-start hill climb baseline -> simulated annealing refinement, best-so-far kept throughout
+
   const t0=Date.now();
-  let best={a:start,cur:score(start)};
-  const take=r=>{ if(r.cur>best.cur+1e-9)best=r; };
-  take(hillClimb(start,slots,score));
-  take(hillClimb(greedyFill(slots,locked,score),slots,score));
-  while(Date.now()-t0<ms*0.3){ take(hillClimb(randomFill(slots,locked),slots,score)); }
+  // Seed 1: hill climb from current valid state
+  let r=hillClimbFast(m,st,used,cirT,changes,circleId,isLex,stats);
+  take(st,r.goal);
+
+  // Seed 2: hill climb from greedy fill
+  changes=greedyFillFast(m,st,used,cirT,circleId,isLex,stats);
+  r=hillClimbFast(m,st,used,cirT,changes,circleId,isLex,stats);
+  take(st,r.goal);
+
+  // Multi-start random hill climb baseline (25% of time budget)
+  while(Date.now()-t0<ms*0.25){
+    changes=randomFillFast(m,st,used,cirT);
+    r=hillClimbFast(m,st,used,cirT,changes,circleId,isLex,stats);
+    take(st,r.goal);
+  }
+
+  // Simulated annealing refinement with periodic reheating (remaining 75% budget)
   while(Date.now()-t0<ms){
-    take(anneal(best.a, Math.min(900, ms-(Date.now()-t0)),slots,score));
+    const remain=ms-(Date.now()-t0);
+    if(remain<=0) break;
+    const sa=annealFast(m,bestSt,Math.min(900,remain),circleId,isLex,stats);
+    take(sa.st,sa.goal);
   }
-  take(hillClimb(best.a,slots,score));
-  return {assign:best.a,slots:scope,circleId,evaluations};
+
+  // Final hill-climb polish on best-so-far
+  changes=initSearchState(m,bestSt,st,used,cirT);
+  r=hillClimbFast(m,st,used,cirT,changes,circleId,isLex,stats);
+  take(st,r.goal);
+
+  const out={};
+  for(let i=0;i<m.N;i++) out[SLOT_IDS[i]]=bestSt[i]>=0?m.idxToId[bestSt[i]]:null;
+  return {assign:out,slots:m.scope,circleId,evaluations:stats.evals};
 }
-function greedyFill(slots,locked,score){
-  const a={...locked}, used=new Set(Object.values(locked));
-  for(const s of [...slots].sort(()=>Math.random()-0.5)){
-    let bh=null,bg=-1;
-    for(const h of eligibleFor(s).filter(h=>!used.has(h.id))){
-      const t={...a}; t[s]=h.id; const g=score(t);
-      if(g>bg+1e-9){bg=g;bh=h;}
+function evaluateClassLines(tasks,baseMs,lineMs,onProgress){
+  const isLex=lex();
+  const total=tasks.reduce((n,t)=>n+t.units.length,0);
+  if(onProgress) onProgress({done:0,total,stage:'baseline'});
+  const baseRes=optimize(null,baseMs);
+  const baseModel=buildSearchModel(null);
+  const idToIdx=new Map(heroes.map((h,i)=>[h.id,i]));
+  const toState=a=>{
+    const src=new Int16Array(baseModel.N).fill(-1);
+    for(let i=0;i<baseModel.N;i++){
+      const id=a[SLOT_IDS[i]];
+      if(id!=null&&idToIdx.has(id)) src[i]=idToIdx.get(id);
     }
-    if(bh){a[s]=bh.id;used.add(bh.id);}
-  }
-  return a;
-}
-function propose(a,slots){
-  const r=Math.random();
-  const filled=slots.filter(s=>a[s]!=null);
-  const used=new Set(Object.values(a).filter(x=>x));
-  if(r<0.4){ // swap an unplaced hero into a slot (half the time greedily pick max shared camps with neighbors)
-    const s=slots[Math.floor(Math.random()*slots.length)];
-    const c=eligibleFor(s).filter(h=>!used.has(h.id));
-    if(!c.length) return null;
-    let pick;
-    if(Math.random()<0.5){
-      const hs=[];
-      for(const [left,right] of circleLinks[SLOT_CIRCLE[s]]){
-        if(left!==s&&right!==s) continue;
-        const other=heroById(a[left===s?right:left]);
-        if(other) hs.push(other);
-      }
-      let bs=-1; pick=c[0];
-      for(const h of c){ let sc=0; for(const o of hs) sc+=sharedCount(h,o); if(sc>bs){bs=sc;pick=h;} }
-    } else pick=c[Math.floor(Math.random()*c.length)];
-    const t={...a}; t[s]=pick.id; return t;
-  }
-  if(r<0.75 && filled.length>1){ // swap between slots
-    const s1=filled[Math.floor(Math.random()*filled.length)], s2=filled[Math.floor(Math.random()*filled.length)];
-    if(s1===s2) return null;
-    const h1=heroById(a[s1]), h2=heroById(a[s2]);
-    if(!h1.unit[slotUnit[s2]]||!h2.unit[slotUnit[s1]]) return null;
-    const t={...a}; t[s1]=h2.id; t[s2]=h1.id; return t;
-  }
-  if(filled.length){ // move to an empty slot
-    const empt=slots.filter(s=>a[s]==null);
-    if(!empt.length) return null;
-    const s1=filled[Math.floor(Math.random()*filled.length)]; const h=heroById(a[s1]);
-    const cands=empt.filter(s=>h.unit[slotUnit[s]]);
-    if(!cands.length) return null;
-    const t={...a}; t[s1]=null; t[cands[Math.floor(Math.random()*cands.length)]]=h.id; return t;
-  }
-  return null;
-}
-function anneal(seed,ms,slots,score){
-  let a={...seed}, cur=score(a), bestA={...a}, best=cur;
-  const end=Date.now()+ms; let T=0.6;
-  while(Date.now()<end){
-    for(let k=0;k<300;k++){
-      const t=propose(a,slots); if(!t) continue;
-      const g=score(t), d=g-cur;
-      if(d>=0 || Math.random()<Math.exp(d/T)){
-        a=t; cur=g;
-        if(cur>best+1e-9){best=cur;bestA={...a};}
+    return src;
+  };
+  const tmpSt=new Int16Array(baseModel.N);
+  const tmpUsed=new Uint8Array(baseModel.H);
+  const baseCirT=new Int32Array(4);
+  initSearchState(baseModel,toState(baseRes.assign),tmpSt,tmpUsed,baseCirT);
+  const baseGoal=evalSearchGoal(baseCirT,0,null,isLex);
+
+  // Force each (hero, unit) onto every compatible unlocked slot and optimize all other
+  // unlocked slots around it so both gains and minimal losses can be compared accurately.
+  const savedAssign=assign;
+  const results=[];
+  const candCirT=new Int32Array(4);
+  let done=0;
+  try{
+    for(const task of tasks){
+      const hero=heroes.find(h=>h.id===task.heroId);
+      if(!hero) continue;
+      for(const u of task.units){
+        const compatSlots=SLOT_IDS.filter(s=>!lockedSlots.has(s)&&slotUnit[s]===u);
+        if(!compatSlots.length){
+          done++;
+          results.push({
+            heroId:hero.id,
+            unit:u,
+            placedSlot:null,
+            dCompTenths:null,
+            dTotal3Tenths:null,
+            dGoal:null,
+            improved:false,
+            assign:baseRes.assign,
+            evaluations:0,
+            elapsed:0,
+          });
+          if(onProgress) onProgress({done,total,heroId:hero.id,unit:u,stage:'line'});
+          continue;
+        }
+        const prev=Boolean(hero.unit[u]);
+        hero.unit[u]=true;
+        const t0=Date.now();
+        const slotMs=Math.max(25,Math.floor(lineMs/compatSlots.length));
+        let bestSlot=null, bestAssign=null, bestGoal=-Infinity, bestChanges=Infinity;
+        let bestCirT=null, totalEvals=0;
+        try{
+          for(const s of compatSlots){
+            const seed={...baseRes.assign};
+            for(const k of SLOT_IDS) if(!lockedSlots.has(k)&&seed[k]===hero.id) seed[k]=null;
+            seed[s]=hero.id;
+            assign=seed;
+            lockedSlots.add(s);
+            let res;
+            try{
+              res=optimize(null,slotMs);
+            } finally {
+              lockedSlots.delete(s);
+            }
+            totalEvals+=res.evaluations;
+            initSearchState(baseModel,toState(res.assign),tmpSt,tmpUsed,candCirT);
+            const g=evalSearchGoal(candCirT,0,null,isLex);
+            let ch=0;
+            for(const k of SLOT_IDS) if(res.assign[k]!==baseRes.assign[k]) ch++;
+            if(g>bestGoal||(g===bestGoal&&ch<bestChanges)){
+              bestGoal=g;
+              bestChanges=ch;
+              bestSlot=s;
+              bestAssign=res.assign;
+              bestCirT=[candCirT[0],candCirT[1],candCirT[2],candCirT[3]];
+            }
+          }
+        } finally {
+          hero.unit[u]=prev;
+        }
+        const elapsed=Date.now()-t0;
+        const dCompTenths=bestCirT[0]-baseCirT[0];
+        const dRestTenths=(bestCirT[1]+bestCirT[2]+bestCirT[3])-(baseCirT[1]+baseCirT[2]+baseCirT[3]);
+        const dTotal3Tenths=3*dCompTenths+dRestTenths;
+        const dGoal=bestGoal-baseGoal;
+        done++;
+        results.push({
+          heroId:hero.id,
+          unit:u,
+          placedSlot:bestSlot,
+          dCompTenths,
+          dTotal3Tenths,
+          dGoal,
+          improved:dGoal>0,
+          assign:bestAssign,
+          evaluations:totalEvals,
+          elapsed,
+        });
+        if(onProgress) onProgress({done,total,heroId:hero.id,unit:u,stage:'line'});
       }
     }
-    T*=0.96; if(T<0.004) T=0.6; // periodic reheating
+  } finally {
+    assign=savedAssign;
   }
-  return {a:bestA, cur:best};
+  return {
+    baseline:{
+      assign:baseRes.assign,
+      cirT:[baseCirT[0],baseCirT[1],baseCirT[2],baseCirT[3]],
+      evaluations:baseRes.evaluations,
+    },
+    results,
+  };
 }
 
 /* ================= rendering ================= */
+const previewRes=()=>boardPreview?$('resultBody')._res:null;
+const displayAssign=()=>previewRes()?.assign||assign;
 function renderTabs(){
   const box=$('tabs'); box.innerHTML='';
-  const sc=scoreAll(assign);
+  const sc=scoreAll(displayAssign());
   CIRCLES.forEach(c=>{
     const b=document.createElement('button');
     b.className='tab'+(c.id===curCircle?' on':'');
@@ -248,12 +806,13 @@ function renderFilterChips(){
   const tb=$('filterTag'); tb.innerHTML='';
   tagNames.forEach((n,i)=>{
     const b=document.createElement('span'); b.className='fbtn '+(filterTags.has(i)?'on':'off');
-    b.innerHTML=icon(i,14)+'<span>'+n+'</span>';
+    b.innerHTML=icon(i,14)+'<span>'+escAttr(n)+'</span>';
     b.onclick=()=>{ filterTags.has(i)?filterTags.delete(i):filterTags.add(i); renderFilterChips(); renderHeroes(); };
     tb.appendChild(b);
   });
   const ub=$('filterUnit'); ub.innerHTML='';
-  UNITS.forEach((u,i)=>{
+  UNIT_ORDER.forEach(i=>{
+    const u=UNITS[i];
     const b=document.createElement('span'); b.className='fbtn '+(filterUnits.has(i)?'on':'off');
     b.innerHTML=unitIcon(i,14)+'<span>'+u.n+'</span>';
     b.onclick=()=>{ filterUnits.has(i)?filterUnits.delete(i):filterUnits.add(i); renderFilterChips(); renderHeroes(); };
@@ -277,21 +836,32 @@ function toggleExcluded(h){
 function renderHeroes(){
   heroMap=new Map(heroes.map(h=>[h.id,h]));
   const box=$('heroes'); const keepScroll=box.scrollTop; box.innerHTML='';
+  const placedSet=new Set(Object.values(assign).filter(x=>x!=null));
   let list=[...heroes];
   $('excludedCount').textContent=heroes.filter(h=>h.excluded).length;
+  if($('onlyDeployed')?.checked) list=list.filter(h=>placedSet.has(h.id));
   if($('onlyExcluded').checked) list=list.filter(h=>h.excluded);
-  list.sort((a,b)=>(a.seq!=null?a.seq:1e9)-(b.seq!=null?b.seq:1e9)||a.id-b.id); // fixed ascending release order (seq)
+  const sortMode=$('poolSort')?.value||'seq';
+  const cmpSeq=(a,b)=>(a.seq!=null?a.seq:1e9)-(b.seq!=null?b.seq:1e9)||a.id-b.id;
+  if(sortMode==='stars') list.sort((a,b)=>b.stars-a.stars||cmpSeq(a,b));
+  else if(sortMode==='deployed') list.sort((a,b)=>(placedSet.has(b.id)?1:0)-(placedSet.has(a.id)?1:0)||b.stars-a.stars||cmpSeq(a,b));
+  else list.sort(cmpSeq);
   if(filterTags.size) list=list.filter(h=>[...filterTags].some(i=>h.tags[i]));
   if(filterUnits.size) list=list.filter(h=>[...filterUnits].some(i=>h.unit[i]));
   if(searchQ) list=list.filter(h=>h.name.toLowerCase().includes(searchQ));
   $('poolCount').textContent=`显示 ${list.length}/${heroes.length}`;
   const bp=$('btnPool'); if(bp) bp.innerHTML=SVG.users+' 英雄池 '+heroes.length;
+  const bce=$('btnClassEval');
+  if(bce){
+    const nUntrained=untrainedMultiClassHeroes().length;
+    bce.textContent=nUntrained?`转职评估 (${nUntrained})`:'转职评估';
+  }
   for(const h of list){
     const row=document.createElement('div'); row.className='heroRow'; row.dataset.tip=heroTipHTML(h);
     if(h.excluded) row.classList.add('excluded');
     const rav=avaImg(h.name,32,'rowAva'); if(rav) row.appendChild(rav);
     const dep=document.createElement('span'); dep.className='deployIcn';
-    const placed=Object.values(assign).includes(h.id);
+    const placed=placedSet.has(h.id);
     const lockedSlot=placed&&[...lockedSlots].find(s=>assign[s]===h.id);
     dep.innerHTML=placed?SVG.sword:'';
     if(placed) dep.title='已上阵：'+placedIn(h.id);
@@ -348,41 +918,52 @@ function renderBoard(){
   const svg=$('svg'); svg.innerHTML='';
   const NS='http://www.w3.org/2000/svg';
   const c=CIRCLES[curCircle];
+  const view=displayAssign();
+  const preview=previewRes();
   const cs=getComputedStyle(document.documentElement);
   const COL=[0,1,2,3].map(i=>cs.getPropertyValue('--c'+i).trim());
+  const goodCol=cs.getPropertyValue('--good').trim()||'#7fe07f';
   const WID=[1.5,3,4.5,6]; // screen-pixel line widths (non-scaling-stroke, no thickening on canvas stretch)
   for(const e of c.edges){
     const [a,b]=e.split('|'); if(!c.pos[a]||!c.pos[b]) continue;
-    const h1=heroById(assign[a]), h2=heroById(assign[b]);
+    const h1=heroById(view[a]), h2=heroById(view[b]);
     const nRaw=(h1&&h2)?sharedCount(h1,h2):0, n=Math.min(nRaw,3);
+    const oldH1=preview?heroById(assign[a]):null, oldH2=preview?heroById(assign[b]):null;
+    const oldRaw=preview?((oldH1&&oldH2)?sharedCount(oldH1,oldH2):0):nRaw;
     const col=COL[n];
-    const mk=(w,op,dash)=>{
+    const mk=(w,op,dash,stroke=col)=>{
       const ln=document.createElementNS(NS,'line');
       ln.setAttribute('x1',c.pos[a].x); ln.setAttribute('y1',c.pos[a].y);
       ln.setAttribute('x2',c.pos[b].x); ln.setAttribute('y2',c.pos[b].y);
-      ln.setAttribute('stroke',col); ln.setAttribute('stroke-width',w);
+      ln.setAttribute('stroke',stroke); ln.setAttribute('stroke-width',w);
       ln.setAttribute('stroke-linecap','round'); ln.setAttribute('opacity',op);
       ln.setAttribute('vector-effect','non-scaling-stroke');
       if(dash) ln.setAttribute('stroke-dasharray',dash);
       svg.appendChild(ln);
     };
+    if(preview&&nRaw>oldRaw) mk(WID[n]+5,0.38,'',goodCol);
     if(n===0) mk(WID[0],0.5,'5 5');           // 0 lines: pale gold thin dashed
     else mk(WID[n],0.95);
     const mx=(c.pos[a].x+c.pos[b].x)/2, my=(c.pos[a].y+c.pos[b].y)/2;
     if(nRaw>0){
-      const bd=document.createElement('div'); bd.className='badge'; bd.textContent=nRaw;
+      const bd=document.createElement('div');
+      bd.className='badge'+(preview&&nRaw>oldRaw?' up':'')+(preview&&nRaw<oldRaw?' down':'');
+      bd.textContent=nRaw;
       bd.style.left=mx+'%'; bd.style.top=my+'%'; bd.style.color=col; bd.style.borderColor=col;
       const shared=[]; for(let i=0;i<12;i++) if(h1.tags[i]&&h2.tags[i]) shared.push(tagNames[i]);
-      bd.title='共享阵营：'+shared.join('、')+'（'+nRaw+' 条契约）';
+      const diffNote=preview&&nRaw!==oldRaw?`（原 ${oldRaw} → 建议 ${nRaw} 条）`:`（${nRaw} 条契约）`;
+      bd.title='共享阵营：'+shared.join('、')+diffNote;
       board.appendChild(bd);
     }
   }
   for(const s of c.slots){
+    const h=heroById(view[s]);
+    const changed=Boolean(preview&&view[s]!==assign[s]);
+    const needs=Boolean(preview&&h&&!h.unit[slotUnit[s]]);
     const d=document.createElement('div');
-    d.className='node'+(assign[s]?' filled':' empty')+(selSlot===s?' sel':'');
+    d.className='node'+(h?' filled':' empty')+(!preview&&selSlot===s?' sel':'')+(changed?' previewChanged':'')+(needs?' previewNeeds':'');
     d.dataset.slot=s;
     d.style.left=c.pos[s].x+'%'; d.style.top=c.pos[s].y+'%';
-    const h=heroById(assign[s]);
     const av=h?avaSrc(h.name):'';
     if(av) d.classList.add('hasAva');
     const badge=document.createElement('div'); badge.className='nodeBadge';
@@ -402,39 +983,68 @@ function renderBoard(){
       const sub=document.createElement('div'); sub.className='nodeSub';
       sub.innerHTML=`<div class="st">${'★'.repeat(h.stars)}</div><div class="tags">${h.tags.map((t,i)=>t?icon(i,28):'').join('')}</div>`;
       d.append(circle,sub);
-      d.dataset.tip=`<div class="hint">${s} · 要求${UNITS[slotUnit[s]].n}</div>`+heroTipHTML(h);
+      const oldHero=changed?heroById(assign[s]):null;
+      const changeHint=changed?`<div class="hint">建议变动：原为 ${escAttr(oldHero?oldHero.name:'空位')}</div>`:'';
+      const needsHint=needs?`<div class="jobNeeds">需启用：${isSpOnly(h,slotUnit[s])?'SP · ':''}${UNITS[slotUnit[s]].n}</div>`:'';
+      d.dataset.tip=`<div class="hint">${s} · 要求${UNITS[slotUnit[s]].n}</div>${changeHint}${needsHint}`+heroTipHTML(h);
     } else {
       circle.innerHTML=`<div class="slotId">${s}</div><div class="st emptyHint">空</div>`;
       d.append(circle);
-      d.dataset.tip=`${s}（要求兵种：${UNITS[slotUnit[s]].n}）`;
+      const oldHero=changed?heroById(assign[s]):null;
+      d.dataset.tip=`${s}（要求兵种：${UNITS[slotUnit[s]].n}）`+(changed?` · 原为 ${escAttr(oldHero?oldHero.name:'空位')}`:'');
+    }
+    if(needs||changed){
+      const tag=document.createElement('span');
+      tag.className='previewTag'+(needs?' needs':'');
+      tag.textContent=needs?(isSpOnly(h,slotUnit[s])?'SP':'转职'):(assign[s]==null?'新':'换');
+      d.appendChild(tag);
     }
     d.addEventListener('click',ev=>{
       ev.stopPropagation();
+      if(preview) return;
       selSlot=s; renderAll(false);
     });
     board.appendChild(d);
   }
 }
 function renderScore(){
-  const sc=scoreAll(assign);
+  const preview=previewRes();
+  const sc=scoreAll(displayAssign());
+  const scOld=preview?scoreAll(assign):null;
+  const diffSpan=(cur,old)=>{
+    if(!preview) return '';
+    const d=Math.round((cur-old)*10)/10;
+    if(!d) return '';
+    return ` <b style="color:${d>0?'var(--good)':'var(--red)'};font-size:12px">(${d>0?'+':''}${d.toFixed(1)})</b>`;
+  };
   const names=['综合之契','制木之契','采石之契','铸铁之契'];
   let html='';
   CIRCLES.forEach((c,i)=>{
-    html+=`<div><span class="hint">${c.short}阵（${names[i]}）</span><br><span class="big">+${sc.per[i].bonus.toFixed(1)}%</span> <span class="hint">${sc.per[i].lines}条·${sc.per[i].stars}★</span></div>`;
+    html+=`<div><span class="hint">${c.short}阵（${names[i]}）</span><br><span class="big">+${sc.per[i].bonus.toFixed(1)}%</span>${diffSpan(sc.per[i].bonus,scOld?.per[i].bonus)} <span class="hint">${sc.per[i].lines}条·${sc.per[i].stars}★</span></div>`;
   });
-  html+=`<div><span class="hint">${lex()?'目标：优先综合之契，其余之和次之':'目标：3×综合+木+石+铁 总产量'}</span><br><span class="big">三坊加成合计 +${sc.total3.toFixed(1)}%</span> <span class="hint">（综合阵收益同时计入木/石/铁）</span></div>`;
+  html+=`<div><span class="hint">${preview?'正在预览优化建议 · ':''}${lex()?'目标：优先综合之契，其余之和次之':'目标：3×综合+木+石+铁 总产量'}</span><br><span class="big">三坊加成合计 +${sc.total3.toFixed(1)}%</span>${diffSpan(sc.total3,scOld?.total3)} <span class="hint">（综合阵收益同时计入木/石/铁）</span></div>`;
   $('scoreBar').innerHTML=html;
 }
 function renderPicker(){
   const box=$('picker'); box.innerHTML='';
-  const pc=$('pickerCard'); if(pc) pc.style.borderColor=selSlot?'var(--cyan)':'';
-  if(!selSlot){ box.innerHTML='<div class="hint">点击法阵中的格子选中，然后点候选英雄放置/更换。</div>'; return; }
-  const used=new Set(Object.values(assign).filter(x=>x));
+  const pc=$('pickerCard'); if(pc) pc.style.borderColor=!boardPreview&&selSlot?'var(--cyan)':'';
+  if(boardPreview){
+    const row=document.createElement('div'); row.className='row';
+    row.innerHTML='<span class="hint">当前处于「棋盘预览」模式，切换上方标签可查看各阵变动，退出预览后可手动调整阵位。</span>';
+    const exit=document.createElement('button'); exit.className='mini'; exit.textContent='退出预览';
+    exit.onclick=()=>setBoardPreview(false);
+    row.appendChild(exit);
+    box.appendChild(row);
+    return;
+  }
+  if(!selSlot){ box.innerHTML='<div class="hint">点击左侧法阵中的格子选中，然后点候选英雄放置、更换或直接互换。</div>'; return; }
+  const slotByHero=new Map();
+  for(const s of SLOT_IDS) if(assign[s]!=null) slotByHero.set(assign[s],s);
   const head=document.createElement('div'); head.className='row';
   const cname=CIRCLES[SLOT_CIRCLE[selSlot]].name;
   head.innerHTML=`<span class="hint">当前选中：<b>${selSlot}</b>（${cname}）要求兵种：</span>`;
   const sel=document.createElement('select');
-  UNITS.forEach((u,i)=>{const o=document.createElement('option');o.value=i;o.textContent=u.n;sel.appendChild(o);});
+  UNIT_ORDER.forEach(i=>{const o=document.createElement('option');o.value=i;o.textContent=UNITS[i].n;sel.appendChild(o);});
   sel.value=slotUnit[selSlot];
   const locked=lockedSlots.has(selSlot);
   sel.disabled=locked;
@@ -471,26 +1081,74 @@ function renderPicker(){
   rm.onclick=()=>{pushUndo(); const s=selSlot; assign[selSlot]=null; renderAll(); renderHeroes(); pulseSlot(s);};
   head.appendChild(rm);
   box.appendChild(head);
-  const cid=SLOT_CIRCLE[selSlot], baseBonus=circleDetail(assign,cid).bonus;
+  const cid=SLOT_CIRCLE[selSlot];
+  const baseSc=scoreAll(assign);
+  const baseBonus=baseSc.per[cid].bonus, baseTotal3=baseSc.total3;
+  const curH=heroById(assign[selSlot]);
   const cands=eligibleFor(selSlot).map(h=>{
-    const dis=used.has(h.id)&&assign[selSlot]!==h.id;
     const here=assign[selSlot]===h.id;
-    const delta=dis||here?0:circleDetail({...assign,[selSlot]:h.id},cid).bonus-baseBonus;
-    return {h,dis,here,delta};
-  }).sort((a,b)=>(a.dis?1:0)-(b.dis?1:0)||b.delta-a.delta);
-  if(!cands.length){ box.appendChild(Object.assign(document.createElement('div'),{className:'hint',textContent:`英雄池里还没有已勾选「${UNITS[slotUnit[selSlot]].n}」兵种的英雄（或都已被占用）。`})); return; }
-  for(const {h,dis,here,delta} of cands){
+    const otherSlot=!here?slotByHero.get(h.id)||null:null;
+    if(!otherSlot){
+      const delta=here?0:roundTenth(circleDetail({...assign,[selSlot]:h.id},cid).bonus-baseBonus);
+      return {h,here,otherSlot:null,canSwap:false,dis:false,group:here?1:0,delta,deltaTotal3:roundTenth(delta*(cid===0?3:1)),reason:''};
+    }
+    const otherCid=SLOT_CIRCLE[otherSlot];
+    const otherLocked=lockedSlots.has(otherSlot);
+    const canSwap=!otherLocked&&(!curH||!!curH.unit[slotUnit[otherSlot]]);
+    if(canSwap){
+      const next={...assign,[selSlot]:h.id,[otherSlot]:curH?curH.id:null};
+      const nextSc=scoreAll(next);
+      const dSelf=roundTenth(nextSc.per[cid].bonus-baseBonus);
+      const dOther=roundTenth(nextSc.per[otherCid].bonus-baseSc.per[otherCid].bonus);
+      const deltaTotal3=roundTenth(nextSc.total3-baseTotal3);
+      return {h,here:false,otherSlot,otherCid,canSwap:true,dis:false,group:2,delta:dSelf,dOther,deltaTotal3,reason:''};
+    }
+    const reason=otherLocked?`已锁定·${placedIn(h.id)}`:`已占用·${placedIn(h.id)}（${curH.name}不含${UNITS[slotUnit[otherSlot]].n}）`;
+    return {h,here:false,otherSlot,otherCid,canSwap:false,dis:true,group:3,delta:0,deltaTotal3:0,reason};
+  }).sort((a,b)=>a.group-b.group||(a.group===2?b.deltaTotal3-a.deltaTotal3:b.delta-a.delta));
+  if(!cands.length){ box.appendChild(Object.assign(document.createElement('div'),{className:'hint',textContent:`英雄池里还没有已勾选「${UNITS[slotUnit[selSlot]].n}」兵种的英雄。`})); return; }
+  for(const item of cands){
+    const {h,dis,here,canSwap,otherSlot,otherCid,delta,dOther,deltaTotal3,reason}=item;
     const c=document.createElement('span');
-    c.className='chip'+(dis?' dis':'');
-    c.dataset.tip=heroTipHTML(h)+(dis?`<div>已占用：${escAttr(placedIn(h.id))}</div>`:'');
-    const change=(!dis&&!here)?` <b style="color:${delta>=0?'var(--good)':'var(--red)'}" title="换上该英雄后的本阵加成变化">Δ${delta>=0?'+':''}${delta.toFixed(1)}%</b>`:'';
-    c.innerHTML=`<b>${escAttr(h.name)}</b> ${'★'.repeat(h.stars)} <span style="display:inline-flex;gap:2px;align-items:center">${h.tags.map((t,i)=>t?icon(i,13):'').join('')}</span>${change} ${here?'<b style="color:var(--good)">·已放置</b>':''}${dis?'<i>（已占用·'+placedIn(h.id)+'）</i>':''}`;
+    c.className='chip'+(dis?' dis':'')+(canSwap?' swap':'');
+    let extraTip='';
+    if(canSwap){
+      const act=curH?`将 ${curH.name} 换至 ${placedIn(h.id)}`:`从 ${placedIn(h.id)} 调入当前空位`;
+      const cirDiff=otherCid===cid
+        ?`${CIRCLES[cid].short}阵 ${delta>=0?'+':''}${delta.toFixed(1)}%`
+        :`${CIRCLES[cid].short}阵 ${delta>=0?'+':''}${delta.toFixed(1)}% · ${CIRCLES[otherCid].short}阵 ${dOther>=0?'+':''}${dOther.toFixed(1)}%`;
+      extraTip=`<div>${escAttr(act)}</div><div>${escAttr(cirDiff)}（三坊合计 ${deltaTotal3>=0?'+':''}${deltaTotal3.toFixed(1)}%）</div>`;
+    } else if(dis){
+      extraTip=`<div>${escAttr(reason)}</div>`;
+    }
+    c.dataset.tip=heroTipHTML(h)+extraTip;
+    const fmtDelta=(val,label,title)=>` <b style="color:${val>=0?'var(--good)':'var(--red)'}" title="${title}">${label}${val>=0?'+':''}${val.toFixed(1)}%</b>`;
+    let change='';
+    if(!dis&&!here&&!canSwap) change=fmtDelta(delta,'Δ','换上该英雄后的本阵加成变化');
+    else if(canSwap) change=fmtDelta(deltaTotal3,'三坊Δ','互换后的三坊加成合计变化');
+    const swapBadge=canSwap?`<span class="swapTag">${curH?'⇄ 互换':'→ 调自'}·${CIRCLES[otherCid].short} ${otherSlot}</span>`:'';
+    c.innerHTML=`<b>${escAttr(h.name)}</b> ${'★'.repeat(h.stars)} <span style="display:inline-flex;gap:2px;align-items:center">${h.tags.map((t,i)=>t?icon(i,13):'').join('')}</span>${change} ${here?'<b style="color:var(--good)">·已放置</b>':''}${swapBadge}${dis?`<i>（${escAttr(reason)}）</i>`:''}`;
     const cav=avaImg(h.name,18,'chipAva'); if(cav) c.prepend(cav);
-    if(!dis) c.onclick=()=>{pushUndo(); assign[selSlot]=h.id; renderAll(); renderHeroes(); pulseSlot(selSlot);};
+    if(!dis&&!here){
+      c.onclick=()=>{
+        pushUndo();
+        if(canSwap){
+          assign[selSlot]=h.id;
+          assign[otherSlot]=curH?curH.id:null;
+          renderAll(); renderHeroes();
+          pulseSlot(selSlot);
+          if(otherCid===curCircle) pulseSlot(otherSlot);
+        } else {
+          assign[selSlot]=h.id;
+          renderAll(); renderHeroes();
+          pulseSlot(selSlot);
+        }
+      };
+    }
     box.appendChild(c);
   }
 }
-function placedIn(id){ for(const s of SLOT_IDS) if(assign[s]===id) return s+'阵'+CIRCLES[SLOT_CIRCLE[s]].short; return ''; }
+function placedIn(id){ for(const s of SLOT_IDS) if(assign[s]===id) return `${CIRCLES[SLOT_CIRCLE[s]].short}阵 ${s}`; return ''; }
 function resultHero(h){
   if(!h) return '<span class="hint">空位</span>';
   const avatar=avaSrc(h.name);
@@ -557,14 +1215,37 @@ function showStoneAnalysis(res,missing){
         <td>${CIRCLES[SLOT_CIRCLE[s]].short} ${s}</td><td>${resultHero(hero)}</td>
         <td>${unitIcon(unit,16)} ${UNITS[unit].n}<span class="jobNeeds">${isSpOnly(hero,unit)?'需 SP':'需转职'}</span></td>
         <td>${replacement?resultHero(replacement):'<span class="hint">无替补（留空）</span>'}</td>
-        <td>${stoneChange(delta)}</td><td>${stoneChange(total)}</td></tr>`;
+        <td class="num">${stoneChange(delta)}</td><td class="num">${stoneChange(total)}</td>
+        <td><button type="button" class="mini" data-enable-slot="${s}" title="立即在英雄池启用此兵种，保留当前建议">启用</button></td></tr>`;
     }).join('');
     updateSelection();
   };
   $('stoneRows').onchange=({target})=>{
+    if(target.type!=='checkbox') return;
     if(target.checked) selected.add(target.value);
     else selected.delete(target.value);
     updateSelection();
+  };
+  $('stoneRows').onclick=e=>{
+    const btn=e.target.closest('button[data-enable-slot]');
+    if(!btn) return;
+    const s=btn.dataset.enableSlot;
+    const h=heroById(base[s]), u=slotUnit[s];
+    if(!h||h.unit[u]) return;
+    const label=UNITS[u].n+(isSpOnly(h,u)?'（SP）':'');
+    if(!confirm(`确认在英雄池中启用「${h.name}」的「${label}」兵种？\n将保留当前优化建议，可撤销。`)) return;
+    pushUndo(true);
+    if(!h.jobs?.length) h.jobs=availableJobs(h);
+    if(!h.jobs.includes(u)) h.jobs.push(u);
+    h.unit[u]=true;
+    if(classEvalState) classEvalState.stale=true;
+    renderHeroes();
+    renderClassEval();
+    renderPlans();
+    renderResult(res);
+    if(boardPreview){ renderTabs(); renderBoard(); renderScore(); }
+    save();
+    $('saveStatus').textContent=`✔ 已启用 ${h.name} · ${label}，可撤销`;
   };
   filter.onchange=render;
   sort.onclick=()=>{ descending=!descending; render(); };
@@ -586,6 +1267,244 @@ function showStoneAnalysis(res,missing){
   render();
   $('stoneAnalysis').hidden=false;
 }
+/* ================= untrained multi-class hero evaluation ================= */
+function untrainedMultiClassHeroes(){
+  return heroes.filter(h=>!h.excluded&&availableJobs(h).length>=2&&!h.unit.some(Boolean));
+}
+function openClassEval(show){
+  $('classEval').hidden=!show;
+  $('btnClassEval').setAttribute('aria-expanded',String(show));
+  if(!show) return;
+  if(!classEvalState||classEvalState.stale) runClassEval();
+  else {
+    renderClassEval();
+    $('classEval').scrollIntoView({block:'nearest'});
+  }
+}
+function runClassEval(){
+  if(activeSearch) return;
+  if(boardPreview) setBoardPreview(false);
+  $('classEval').hidden=false;
+  $('btnClassEval').setAttribute('aria-expanded','true');
+  const targets=untrainedMultiClassHeroes();
+  if(!targets.length){
+    classEvalState={baseline:null,results:[],priority:lex(),stale:false,elapsed:0};
+    renderClassEval();
+    $('classEval').scrollIntoView({block:'nearest'});
+    return;
+  }
+  const tasks=targets.map(h=>({heroId:h.id,units:[...availableJobs(h)]}));
+  const totalLines=tasks.reduce((n,t)=>n+t.units.length,0);
+  const saMs=Number($('saMs').value);
+  const baseMs=saMs<=1500?800:saMs<=5000?1600:2800;
+  const basePerLine=saMs<=1500?240:saMs<=5000?450:900;
+  const maxBudget=saMs<=1500?15000:saMs<=5000?30000:60000;
+  const lineMs=Math.max(100,Math.min(basePerLine,Math.floor(maxBudget/Math.max(1,totalLines))));
+  const estLinesMs=tasks.reduce((sum,t)=>sum+t.units.reduce((s,u)=>{
+    const cnt=SLOT_IDS.filter(k=>!lockedSlots.has(k)&&slotUnit[k]===u).length;
+    return s+(cnt?Math.max(25,Math.floor(lineMs/cnt))*cnt:0);
+  },0),0);
+  const estTotal=baseMs+estLinesMs;
+  const start=performance.now();
+  const failure='后台评估失败，请刷新后重试';
+  $('searchNotice').textContent='';
+  try{
+    const worker=createSearchWorker();
+    const progress={done:0,total:totalLines,label:'正在计算当前练度最优基准…'};
+    const update=()=>{
+      const elapsed=performance.now()-start;
+      const pct=progress.done?Math.min(99,Math.round(progress.done/Math.max(1,progress.total)*100)):Math.min(15,Math.round(elapsed/Math.max(1,estTotal)*100));
+      $('searchBar').value=pct;
+      $('searchScope').textContent=progress.done?`正在评估职业线 (${progress.done}/${progress.total})`:'正在评估未转职英雄职业线';
+      $('searchTime').textContent=progress.label;
+    };
+    const job={worker,timer:setInterval(update,120),joint:null,classEval:true};
+    activeSearch=job;
+    optimizeButtons.forEach(b=>{ b.disabled=true; });
+    $('stoneAnalysis').inert=true;
+    $('classEval').inert=true;
+    update();
+    $('searchProgress').hidden=false;
+    worker.onerror=worker.onmessageerror=()=>{
+      if(activeSearch===job) stopSearch(failure);
+    };
+    worker.onmessage=({data})=>{
+      if(activeSearch!==job) return;
+      if(data.type==='progress'){
+        progress.done=data.done;
+        progress.total=data.total;
+        if(data.stage==='baseline') progress.label='正在计算当前练度最优基准…';
+        else {
+          const h=heroById(data.heroId);
+          progress.label=h?`已完成：${h.name} · ${UNITS[data.unit].n}`:`已完成 ${data.done}/${data.total}`;
+        }
+        update();
+        return;
+      }
+      if(data.type==='done'){
+        classEvalState={
+          baseline:data.data.baseline,
+          results:data.data.results,
+          priority:lex(),
+          stale:false,
+          elapsed:performance.now()-start,
+        };
+        stopSearch();
+        renderClassEval();
+        $('classEval').scrollIntoView({block:'start'});
+      }
+    };
+    worker.postMessage({
+      type:'classEval',
+      heroes,
+      assign,
+      slotUnit,
+      lockedSlots,
+      CIRCLES,
+      SLOT_IDS,
+      SLOT_CIRCLE,
+      priority:lex(),
+      tasks,
+      baseMs,
+      lineMs,
+    });
+  }catch(e){ stopSearch(failure); }
+}
+function renderClassEval(){
+  if($('classEval').hidden||!classEvalState) return;
+  const rowsBox=$('classEvalRows');
+  const summary=$('classEvalSummary');
+  const notice=$('classEvalNotice');
+  if(!classEvalState.baseline){
+    summary.textContent='当前没有符合条件的英雄';
+    notice.textContent='英雄池中暂无「未禁用、拥有至少 2 个职业且尚未启用任何兵种」的英雄。';
+    rowsBox.innerHTML='';
+    return;
+  }
+  const showSp=$('classEvalShowSp').checked;
+  const gainOnly=$('classEvalGainOnly').checked;
+  const grouped=new Map();
+  for(const r of classEvalState.results){
+    const h=heroById(r.heroId);
+    if(!h||h.excluded) continue;
+    if(!showSp&&isSpOnly(h,r.unit)) continue;
+    if(!grouped.has(h.id)) grouped.set(h.id,{hero:h,lines:[]});
+    grouped.get(h.id).lines.push(r);
+  }
+  const goalVal=v=>v==null?-1e15:v;
+  const groups=[...grouped.values()].map(g=>{
+    g.lines.sort((a,b)=>goalVal(b.dGoal)-goalVal(a.dGoal)||goalVal(b.dTotal3Tenths)-goalVal(a.dTotal3Tenths)||goalVal(b.dCompTenths)-goalVal(a.dCompTenths)||a.unit-b.unit);
+    const top=g.lines[0];
+    g.bestGoal=top?.dGoal??null;
+    g.bestTotal3=top?.dTotal3Tenths??null;
+    g.hasGain=g.lines.some(l=>l.placedSlot&&l.dGoal>=0);
+    return g;
+  }).sort((a,b)=>goalVal(b.bestGoal)-goalVal(a.bestGoal)||goalVal(b.bestTotal3)-goalVal(a.bestTotal3)||b.hero.stars-a.hero.stars||a.hero.id-b.hero.id);
+
+  const visible=gainOnly?groups.filter(g=>g.hasGain):groups;
+  const totalLines=groups.reduce((n,g)=>n+g.lines.length,0);
+  const gainHeroes=groups.filter(g=>g.lines.some(l=>l.improved)).length;
+  const zeroLossHeroes=groups.filter(g=>g.hasGain).length;
+  const bCir=classEvalState.baseline.cirT;
+  const bRest=bCir[1]+bCir[2]+bCir[3];
+  const bTotal3=3*bCir[0]+bRest;
+  summary.textContent=`共 ${groups.length} 名英雄（${totalLines} 条职业线）· ${gainHeroes} 名正提升 · ${zeroLossHeroes} 名无损/提升 · 用时 ${(classEvalState.elapsed/1000).toFixed(1)} 秒`;
+
+  const notices=[`基准：综合 +${(bCir[0]/10).toFixed(1)}% · 三坊合计 +${(bTotal3/10).toFixed(1)}%（${classEvalState.priority?'综合优先':'总产量优先'}，强制上阵后重排其余阵位）`];
+  const curSc=scoreAll(assign);
+  const curCompT=Math.round(curSc.per[0].bonus*10);
+  const curRestT=Math.round((curSc.per[1].bonus+curSc.per[2].bonus+curSc.per[3].bonus)*10);
+  const curTotal3T=Math.round(curSc.total3*10);
+  const baseBeatsCurrent=classEvalState.priority
+    ?(bCir[0]>curCompT||(bCir[0]===curCompT&&bRest>curRestT))
+    :bTotal3>curTotal3T;
+  if(baseBeatsCurrent) notices.push('当前摆法低于当前练度最优，本表按最优基准测算变化');
+  if(classEvalState.stale) notices.push('数据或设置已变动，请点「重新评估」后再预览');
+  notice.textContent=notices.join(' · ');
+
+  if(!visible.length){
+    rowsBox.innerHTML=`<tr><td colspan="7" class="hint">${gainOnly?'所有候选职业线强制上阵后均有轻微损失，取消「只看无损/提升」可对比各线损失大小。':'当前筛选条件下无可显示的职业线。'}</td></tr>`;
+    return;
+  }
+  const html=[];
+  for(const g of visible){
+    const h=g.hero;
+    const deployable=g.lines.filter(l=>l.placedSlot!=null);
+    const worstGoal=deployable.length?deployable[deployable.length-1].dGoal:null;
+    g.lines.forEach((l,idx)=>{
+      const isTop=Boolean(l.placedSlot&&l.dGoal===g.bestGoal);
+      const isGain=Boolean(l.placedSlot&&l.dGoal>0);
+      const isBestChoice=isTop&&(isGain||(deployable.length>=2&&l.dGoal>worstGoal));
+      const trCls=[idx===0?'groupStart':'',isGain?'bestLine':(isBestChoice?'optLine':'')].filter(Boolean).join(' ');
+      const heroCells=idx===0
+        ?`<td rowspan="${g.lines.length}">${resultHero(h)}</td><td rowspan="${g.lines.length}">${h.stars}★</td>`
+        :'';
+      let rec='';
+      if(isGain&&isTop) rec='<span class="recTag">推荐</span>';
+      else if(isBestChoice) rec='<span class="recTag opt">最优线</span>';
+      const slotText=l.placedSlot?`${CIRCLES[SLOT_CIRCLE[l.placedSlot]].short} ${l.placedSlot}`:'<span class="hint">无可放阵位</span>';
+      const compText=l.placedSlot?stoneChange(l.dCompTenths):'<span class="hint">—</span>';
+      const totalText=l.placedSlot?stoneChange(l.dTotal3Tenths):'<span class="hint">—</span>';
+      const enabled=Boolean(h.unit[l.unit]);
+      const canPreviewLine=Boolean(l.placedSlot&&!classEvalState.stale);
+      const previewTip=classEvalState.stale?'数据已变动，请先重新评估':'在棋盘和建议表中预览该职业线强制上阵后的最优摆法';
+      html.push(`<tr class="${trCls}">${heroCells}
+        <td>${jobIcon(h,l.unit,16)} ${UNITS[l.unit].n}${rec}</td>
+        <td>${slotText}</td>
+        <td class="num">${compText}</td>
+        <td class="num">${totalText}</td>
+        <td><button type="button" class="mini" data-eval-preview="${h.id}:${l.unit}" ${canPreviewLine?'':'disabled'} title="${previewTip}">预览</button><button type="button" class="mini" data-eval-enable="${h.id}:${l.unit}" ${enabled?'disabled':''} title="在英雄池中启用该兵种">${enabled?'已启用':'启用'}</button></td></tr>`);
+    });
+  }
+  rowsBox.innerHTML=html.join('');
+}
+$('btnClassEval').onclick=()=>openClassEval($('classEval').hidden);
+$('closeClassEval').onclick=()=>openClassEval(false);
+$('recalcClassEval').onclick=runClassEval;
+$('classEvalGainOnly').onchange=renderClassEval;
+$('classEvalShowSp').onchange=renderClassEval;
+$('classEvalRows').onclick=e=>{
+  if(activeSearch) return;
+  const previewBtn=e.target.closest('button[data-eval-preview]');
+  if(previewBtn&&classEvalState&&!classEvalState.stale){
+    const [hid,uid]=previewBtn.dataset.evalPreview.split(':').map(Number);
+    const item=classEvalState.results.find(r=>r.heroId===hid&&r.unit===uid);
+    const h=heroById(hid);
+    if(!item||!item.placedSlot||!h||h.excluded) return;
+    renderResult({
+      assign:item.assign,
+      slots:SLOT_IDS,
+      circleId:null,
+      evaluations:item.evaluations,
+      elapsed:item.elapsed,
+      mode:'current',
+      classEval:{heroName:h.name,unit:uid,spOnly:isSpOnly(h,uid)},
+    });
+    setBoardPreview(true);
+    $('result').scrollIntoView({block:'start'});
+    return;
+  }
+  const enableBtn=e.target.closest('button[data-eval-enable]');
+  if(enableBtn){
+    const [hid,uid]=enableBtn.dataset.evalEnable.split(':').map(Number);
+    const h=heroById(hid);
+    if(!h||h.excluded||h.unit[uid]||!availableJobs(h).includes(uid)) return;
+    const label=UNITS[uid].n+(isSpOnly(h,uid)?'（SP）':'');
+    if(!confirm(`确认在英雄池中启用「${h.name}」的「${label}」兵种？\n支持单步撤销。`)) return;
+    pushUndo(true);
+    if(!h.jobs?.length) h.jobs=availableJobs(h);
+    if(!h.jobs.includes(uid)) h.jobs.push(uid);
+    h.unit[uid]=true;
+    if(classEvalState) classEvalState.stale=true;
+    renderHeroes();
+    renderClassEval();
+    renderPlans();
+    const activeRes=$('resultBody')._res;
+    if(activeRes) renderResult(activeRes);
+    save();
+    $('saveStatus').textContent=`✔ 已启用 ${h.name} · ${label}，可撤销`;
+  }
+};
 /* ================= saved layouts ================= */
 function openPlans(show,source='current'){
   $('plans').hidden=!show;
@@ -689,19 +1608,104 @@ $('planForm').onsubmit=e=>{
   e.preventDefault();
   savePlan($('planSource').value==='suggestion'?$('resultBody')._res:null);
 };
+function syncPreviewControls(){
+  const res=$('resultBody')._res;
+  const active=Boolean(boardPreview&&res);
+  $('previewBanner').hidden=!active;
+  const btn=$('btnPreview');
+  btn.textContent=active?'退出预览':'棋盘预览';
+  btn.setAttribute('aria-pressed',String(active));
+  const needsEnable=!$('btnEnableApply').hidden;
+  const bannerApply=$('btnBannerApply');
+  bannerApply.textContent=needsEnable?'启用所需兵种并应用':'应用';
+  bannerApply.disabled=needsEnable?false:$('btnApply').disabled;
+}
+function setBoardPreview(on){
+  const res=$('resultBody')._res;
+  boardPreview=Boolean(on&&res);
+  if(boardPreview&&res.circleId!==null) curCircle=res.circleId;
+  syncPreviewControls();
+  renderTabs(); renderBoard(); renderPicker(); renderScore();
+}
+function applySuggestion(enableMissing=false){
+  const res=$('resultBody')._res;
+  if(!res) return;
+  for(const s of res.slots){
+    if(lockedSlots.has(s)&&assign[s]!==res.assign[s]){
+      $('saveStatus').textContent='⚠ 建议与当前锁定阵位冲突，请重新计算';
+      return;
+    }
+    const id=res.assign[s];
+    if(id!=null){
+      const h=heroById(id);
+      if(!h||h.excluded){
+        $('saveStatus').textContent='⚠ 建议包含已删除或已禁用英雄，请重新计算';
+        return;
+      }
+      if(!h.unit[slotUnit[s]]&&(!enableMissing||!availableJobs(h).includes(slotUnit[s]))){
+        $('saveStatus').textContent=`⚠ ${h.name} 无法转职为${UNITS[slotUnit[s]].n}，请重新计算`;
+        return;
+      }
+    }
+  }
+  const changes=res.slots.filter(s=>assign[s]!==res.assign[s]);
+  const missing=res.slots.filter(s=>{
+    const h=heroById(res.assign[s]);
+    return h&&!h.unit[slotUnit[s]];
+  });
+  if(!changes.length&&!missing.length) return;
+  if(missing.length&&!enableMissing) return;
+  if(enableMissing&&missing.length){
+    const seen=new Set();
+    const lines=[];
+    for(const s of missing){
+      const h=heroById(res.assign[s]), u=slotUnit[s], key=`${h.id}:${u}`;
+      if(seen.has(key)) continue;
+      seen.add(key);
+      lines.push(`· ${h.name}：${UNITS[u].n}${isSpOnly(h,u)?'（SP）':''}`);
+    }
+    if(!confirm(`确认在英雄池中启用以下 ${lines.length} 个兵种并应用本次摆阵建议？\n${lines.join('\n')}\n\n启用与应用合并为一步操作，支持单步撤销。`)) return;
+  }
+  pushUndo();
+  if(enableMissing){
+    for(const s of missing){
+      const h=heroById(res.assign[s]), u=slotUnit[s];
+      if(!h||!availableJobs(h).includes(u)) continue;
+      if(!h.jobs?.length) h.jobs=availableJobs(h);
+      if(!h.jobs.includes(u)) h.jobs.push(u);
+      h.unit[u]=true;
+    }
+  }
+  for(const s of res.slots) assign[s]=res.assign[s];
+  if(res.circleId!==null) curCircle=res.circleId;
+  selSlot=null;
+  renderHeroes(); renderAll();
+  changes.forEach(pulseSlot);
+  if(enableMissing) $('saveStatus').textContent='✔ 已启用所需兵种并应用建议，可撤销';
+}
 function renderResult(res){
   $('stoneAnalysis').hidden=true;
   $('stoneRows').replaceChildren();
   if(!res&&activeSearch) stopSearch('数据已更改，计算已取消');
+  const wasPreview=boardPreview;
+  if(!res) boardPreview=false;
   const box=$('result'), body=$('resultBody');
   body._res=res;
   $('planSource').options[1].disabled=!res;
   if(!res) $('planSource').value='current';
-  if(!res){ box.style.display='none'; return; }
+  if(!res){
+    box.style.display='none';
+    $('btnEnableApply').hidden=true;
+    syncPreviewControls();
+    if(wasPreview){ renderTabs(); renderBoard(); renderPicker(); renderScore(); }
+    return;
+  }
   box.style.display='block';
   const circle=res.circleId===null?null:CIRCLES[res.circleId];
   const modeLabel=$('jobMode').querySelector(`option[value="${res.mode||$('jobMode').value}"]`).text;
-  $('resultTitle').textContent=res.joint?'联合替换建议':(circle?`${circle.short}阵摆放建议`:'四阵摆放建议')+' · '+modeLabel;
+  $('resultTitle').textContent=res.classEval
+    ?`转职评估预览 · ${res.classEval.heroName}（${res.classEval.spOnly?'SP · ':''}${UNITS[res.classEval.unit].n}）`
+    :res.joint?'联合替换建议':(circle?`${circle.short}阵摆放建议`:'四阵摆放建议')+' · '+modeLabel;
   const scNew=scoreAll(res.assign), scOld=scoreAll(assign);
   const changes=res.slots.filter(s=>assign[s]!==res.assign[s]);
   const missing=res.slots.filter(s=>{
@@ -709,6 +1713,13 @@ function renderResult(res){
     return h&&!h.unit[slotUnit[s]];
   });
   $('btnApply').disabled=!changes.length||missing.length>0;
+  $('btnApply').hidden=missing.length>0;
+  $('btnEnableApply').hidden=missing.length===0;
+  const canPreview=changes.length>0||missing.length>0;
+  if(!canPreview) boardPreview=false;
+  $('btnPreview').disabled=!canPreview;
+  syncPreviewControls();
+  if(wasPreview||boardPreview){ renderTabs(); renderBoard(); renderPicker(); renderScore(); }
   let html='';
   if(res.joint){
     const {base,slots,source}=res.joint;
@@ -755,7 +1766,7 @@ function renderResult(res){
   }
   html+='</tbody></table></div>';
   body.innerHTML=html;
-  if(missing.length) showStoneAnalysis(res,missing);
+  if(missing.length&&!res.classEval) showStoneAnalysis(res,missing);
   $('btnPlanPreview').onclick=()=>{ openPlans(true,'suggestion'); $('planName').focus(); };
   const filter=$('onlyChanges');
   if(filter) filter.onchange=()=>$('placementChanges').classList.toggle('onlyChanges',filter.checked);
@@ -763,7 +1774,7 @@ function renderResult(res){
 function renderAll(persist=true){
   for(const s of lockedSlots) if(assign[s]==null) lockedSlots.delete(s);
   $('btnClear').textContent=lockedSlots.size?'清空未锁定阵位':'清空全部';
-  renderTabs(); renderBoard(); renderPicker(); renderScore(); renderPlans();
+  renderTabs(); renderBoard(); renderPicker(); renderScore(); renderPlans(); renderClassEval();
   if(persist) save();
 }
 
@@ -795,29 +1806,59 @@ function renderThemeRow(){
 }
 themeMQ.addEventListener('change',()=>{ if(themeId==='auto') applyTheme(); });
 
-/* ================= undo ================= */
+/* ================= undo / redo ================= */
+const captureSnapshot=()=>JSON.stringify({heroes,assign,slotUnit,heroSeq,tagNames:[...tagNames],lockedSlots:[...lockedSlots],plans});
+function updateUndoButtons(){
+  if($('btnUndo')) $('btnUndo').disabled=!undoStack.length;
+  if($('btnRedo')) $('btnRedo').disabled=!redoStack.length;
+}
+function restoreSnapshot(raw){
+  renderResult(null);
+  const d=JSON.parse(raw); heroes=d.heroes; assign=d.assign; slotUnit=d.slotUnit; heroSeq=d.heroSeq; selSlot=null;
+  if(Array.isArray(d.tagNames)&&d.tagNames.length===12&&d.tagNames.every(t=>typeof t==='string')) tagNames=d.tagNames;
+  lockedSlots=new Set(d.lockedSlots);
+  plans=d.plans;
+  fillMissingJobs();
+  if(classEvalState) classEvalState.stale=true;
+  renderFilterChips(); renderHeroes(); renderAll();
+  updateUndoButtons();
+}
 function pushUndo(keepPreview=false){
-  if(!keepPreview) renderResult(null);
-  undoStack.push(JSON.stringify({heroes,assign,slotUnit,heroSeq,lockedSlots:[...lockedSlots],plans}));
+  if(!keepPreview){
+    renderResult(null);
+    if(classEvalState) classEvalState.stale=true;
+  }
+  undoStack.push(captureSnapshot());
   if(undoStack.length>50) undoStack.shift();
+  redoStack=[];
+  updateUndoButtons();
 }
 function undo(){
   const s=undoStack.pop();
   const el=$('saveStatus');
-  if(!s){ if(el) el.textContent='↩ 没有可撤销的操作'; return; }
-  renderResult(null);
-  const d=JSON.parse(s); heroes=d.heroes; assign=d.assign; slotUnit=d.slotUnit; heroSeq=d.heroSeq; selSlot=null;
-  lockedSlots=new Set(d.lockedSlots);
-  plans=d.plans;
-  fillMissingJobs();
-  renderHeroes(); renderAll();
+  if(!s){ if(el) el.textContent='↩ 没有可撤销的操作'; updateUndoButtons(); return; }
+  redoStack.push(captureSnapshot());
+  if(redoStack.length>50) redoStack.shift();
+  restoreSnapshot(s);
   if(el) el.textContent='↩ 已撤销 '+new Date().toLocaleTimeString();
 }
+function redo(){
+  const s=redoStack.pop();
+  const el=$('saveStatus');
+  if(!s){ if(el) el.textContent='↪ 没有可重做的操作'; updateUndoButtons(); return; }
+  undoStack.push(captureSnapshot());
+  if(undoStack.length>50) undoStack.shift();
+  restoreSnapshot(s);
+  if(el) el.textContent='↪ 已重做 '+new Date().toLocaleTimeString();
+}
 document.addEventListener('keydown',e=>{
-  if((e.ctrlKey||e.metaKey)&&!e.shiftKey&&e.key.toLowerCase()==='z'){
-    const t=e.target; if(t&&/^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName)) return;
-    e.preventDefault(); undo();
-  }
+  const t=e.target;
+  if(t&&(/^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName)||t.isContentEditable)) return;
+  if($('archMask').style.display==='flex'||$('poolMask').style.display==='flex'||document.body.inert) return;
+  if(!(e.ctrlKey||e.metaKey)) return;
+  const k=e.key.toLowerCase();
+  if(k==='z'&&!e.shiftKey){ e.preventDefault(); undo(); }
+  else if(k==='y'||(k==='z'&&e.shiftKey)){ e.preventDefault(); redo(); }
 });
 
 /* ================= archive import ================= */
@@ -876,7 +1917,7 @@ function openArchDlg(src){
 }
 function updArchSel(){ $('archAddSel').innerHTML=SVG.plus+' 添加勾选 ('+archSel.size+')'; }
 function archDropped(h){ return (h.troops||[]).filter(t=>!UNITS.some(u=>u.n===(UNIT_ALIAS[t]||t))); }
-for(const [id,options] of [['manualCamps',TAG_NAMES],['manualUnits',UNITS.map(u=>u.n)]]){
+for(const [id,options] of [['manualCamps',TAG_NAMES],['manualUnits',UNIT_ORDER.map(i=>UNITS[i].n)]]){
   for(const value of options){
     const label=document.createElement('label'), input=document.createElement('input');
     input.type='checkbox'; input.name=id; input.value=value;
@@ -920,7 +1961,8 @@ function renderArch(){
     cb.appendChild(b);
   });
   const ub=$('archUnits'); ub.innerHTML='';
-  UNITS.forEach((u,i)=>{
+  UNIT_ORDER.forEach(i=>{
+    const u=UNITS[i];
     const b=document.createElement('span'); b.className='fbtn '+(archUnitsSel.has(i)?'on':'off');
     b.innerHTML=unitIcon(i,14)+'<span>'+u.n+'</span>';
     b.onclick=()=>{ archUnitsSel.has(i)?archUnitsSel.delete(i):archUnitsSel.add(i); renderArch(); };
@@ -1036,7 +2078,9 @@ $('archUpdate').onclick=async()=>{
     const r=await fetch(API.replace('/api/data','/api/update-archive'),{method:'POST'});
     const j=await r.json(); if(!j.ok) throw new Error(j.error||('HTTP '+r.status));
     archData=null; await archLoad();
-    fillMissingJobs(); renderResult(null); renderHeroes(); renderAll(); renderArch();
+    fillMissingJobs();
+    if(classEvalState) classEvalState.stale=true;
+    renderResult(null); renderHeroes(); renderAll(); renderArch();
     $('archMsg').textContent='已更新：共 '+j.total+(j.added.length?'，新增 '+j.added.length+'：'+j.added.join('、'):'')+(j.removed.length?'，移除 '+j.removed.length+'：'+j.removed.join('、'):'');
   }catch(e){ $('archMsg').textContent='更新失败：'+e.message+'（需本地服务器模式与有效凭证）'; }
   b.disabled=false; b.innerHTML=SVG.refresh+' 更新';
@@ -1045,21 +2089,25 @@ $('poolLegend').innerHTML=SVG.sword+' 已上阵';
 $('btnPool').onclick=()=>{ showMask('poolMask',$('btnPool')); renderHeroes(); };
 $('poolClose').onclick=()=>hideMask('poolMask');
 $('poolMask').onclick=e=>{ if(e.target===$('poolMask')) hideMask('poolMask'); };
-document.addEventListener('keydown',e=>{ if(e.key==='Escape'){ if($('archMask').style.display==='flex') hideMask('archMask'); else if($('poolMask').style.display==='flex') hideMask('poolMask'); } });
-// Build the worker from the same scoring functions used by the board.
+document.addEventListener('keydown',e=>{ if(e.key==='Escape'){ if($('archMask').style.display==='flex') hideMask('archMask'); else if($('poolMask').style.display==='flex') hideMask('poolMask'); else if(boardPreview) setBoardPreview(false); } });
+// Build the worker from the same optimizer functions used by the main thread.
 // A Blob also works when the four frontend files are opened via file://.
 function createSearchWorker(){
-  const functions=[buildLinks,indexSearch,circleDetail,scoreAll,randomFill,hillClimb,
-    optimize,greedyFill,propose,anneal];
+  const functions=[sharedCount,evalSearchGoal,buildSearchModel,initSearchState,
+    deltaReplace,deltaSwap,deltaTransfer,randomFillFast,greedyFillFast,
+    hillClimbFast,annealFast,optimize,evaluateClassLines];
   const source=`'use strict';
     self.onmessage=({data})=>{
-      const {heroes,assign,slotUnit,lockedSlots,CIRCLES,SLOT_IDS,SLOT_CIRCLE}=data;
-      const heroMap=new Map(heroes.map(h=>[h.id,h]));
-      const heroById=${heroById}, wLine=${wLine}, wStar=${wStar}, lex=()=>data.priority;
+      const {heroes,slotUnit,lockedSlots,CIRCLES,SLOT_IDS,SLOT_CIRCLE}=data;
+      let assign=data.assign;
+      const lex=()=>data.priority;
       ${functions.join('\n')}
-      const circleLinks=buildLinks();
-      const {sharedCount,eligibleFor}=indexSearch(${sharedCount},${eligibleFor});
-      self.postMessage(optimize(data.circleId,data.ms));
+      if(data.type==='classEval'){
+        const out=evaluateClassLines(data.tasks,data.baseMs,data.lineMs,p=>self.postMessage({type:'progress',...p}));
+        self.postMessage({type:'done',data:out});
+      }else{
+        self.postMessage(optimize(data.circleId,data.ms));
+      }
     };`;
   const url=URL.createObjectURL(new Blob([source],{type:'text/javascript'}));
   try{ return new Worker(url); }
@@ -1092,15 +2140,18 @@ function searchHeroes(mode){
     return {...h,unit};
   });
 }
-const optimizeButtons=[$('btnOptimize'),$('btnOptimizeCircle'),$('saMs'),...jobModes];
+const optimizeButtons=[$('btnOptimize'),$('btnOptimizeCircle'),$('btnClassEval'),$('recalcClassEval'),$('saMs'),...jobModes];
 let activeSearch=null;
 function stopSearch(message=''){
+  const wasClassEval=Boolean(activeSearch?.classEval);
   if(activeSearch){
     $('stoneAnalysis').inert=false;
+    $('classEval').inert=false;
     clearInterval(activeSearch.timer);
     activeSearch.worker.terminate();
     activeSearch=null;
   }
+  if(wasClassEval&&!classEvalState&&message) openClassEval(false);
   optimizeButtons.forEach(b=>{ b.disabled=false; });
   $('searchProgress').hidden=true;
   $('searchNotice').textContent=message;
@@ -1111,6 +2162,7 @@ function previewOptimization(circleId){
   runSearch(circleId,{heroes:searchHeroes($('jobMode').value),assign,lockedSlots,priority:lex()});
 }
 function runSearch(circleId,input,joint=null){
+  if(boardPreview) setBoardPreview(false);
   $('searchNotice').textContent='';
   const ms=Number($('saMs').value);
   const start=performance.now();
@@ -1126,6 +2178,7 @@ function runSearch(circleId,input,joint=null){
     activeSearch=job;
     optimizeButtons.forEach(b=>{ b.disabled=true; });
     $('stoneAnalysis').inert=true;
+    $('classEval').inert=true;
     $('searchScope').textContent=job.joint?'正在计算联合替换':`正在优化${circleId===null?'四阵':CIRCLES[circleId].short+'阵'}`;
     update();
     $('searchProgress').hidden=false;
@@ -1147,24 +2200,69 @@ function runSearch(circleId,input,joint=null){
 $('cancelSearch').onclick=()=>stopSearch('已取消计算');
 $('btnOptimize').onclick=()=>previewOptimization(null);
 $('btnOptimizeCircle').onclick=()=>previewOptimization(curCircle);
-$('btnApply').onclick=()=>{
-  const res=$('resultBody')._res;
-  if(!res||$('btnApply').disabled) return;
-  pushUndo();
-  const changed=res.slots.filter(s=>assign[s]!==res.assign[s]);
-  for(const s of res.slots) assign[s]=res.assign[s];
-  if(res.circleId!==null) curCircle=res.circleId;
-  selSlot=null;
-  renderAll(); renderHeroes();
-  changed.forEach(pulseSlot);
-};
+$('btnPreview').onclick=()=>setBoardPreview(!boardPreview);
+$('btnBannerExit').onclick=()=>setBoardPreview(false);
+$('btnBannerApply').onclick=()=>applySuggestion(!$('btnEnableApply').hidden);
+$('btnApply').onclick=()=>applySuggestion(false);
+$('btnEnableApply').onclick=()=>applySuggestion(true);
 $('btnBack').onclick=()=>renderResult(null);
 $('btnClear').onclick=()=>{ pushUndo(); for(const s of SLOT_IDS) if(!lockedSlots.has(s)) assign[s]=null; selSlot=null; renderAll(); renderHeroes(); };
-$('lexMode').onchange=()=>{ renderResult(null); renderAll(false); };
+$('lexMode').onchange=()=>{ renderResult(null); if(classEvalState){ classEvalState.stale=true; renderClassEval(); } renderAll(false); };
 $('searchName').oninput=e=>{ searchQ=e.target.value.trim().toLowerCase(); renderHeroes(); };
+$('poolSort').onchange=renderHeroes;
+$('onlyDeployed').onchange=renderHeroes;
 $('onlyExcluded').onchange=renderHeroes;
 $('btnUndo').onclick=undo;
-$('btnFilterClear').onclick=()=>{ filterTags.clear(); filterUnits.clear(); $('onlyExcluded').checked=false; renderFilterChips(); renderHeroes(); };
+$('btnRedo').onclick=redo;
+$('btnFilterClear').onclick=()=>{ filterTags.clear(); filterUnits.clear(); searchQ=''; $('searchName').value=''; $('onlyDeployed').checked=false; $('onlyExcluded').checked=false; renderFilterChips(); renderHeroes(); };
+
+/* ================= JSON import / export ================= */
+const validSaveData=d=>Array.isArray(d?.heroes)&&d.heroes.every(h=>
+  typeof h?.name==='string'&&Array.isArray(h.unit)&&Array.isArray(h.tags))&&
+  d.assign&&typeof d.assign==='object'&&!Array.isArray(d.assign)&&
+  d.slotUnit&&typeof d.slotUnit==='object'&&!Array.isArray(d.slotUnit);
+$('btnExport').onclick=()=>{
+  const now=new Date();
+  const stamp=`${now.getFullYear()}${String(now.getMonth()+1).padStart(2,'0')}${String(now.getDate()).padStart(2,'0')}`;
+  const data={fmtVer:2,heroes,heroSeq,assign,slotUnit,tagNames,lockedSlots:[...lockedSlots],plans,savedAt:Date.now()};
+  const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+  const a=document.createElement('a');
+  a.href=url; a.download=`tisreo_save_${stamp}.json`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+  $('saveStatus').textContent=`✔ 已导出存档 tisreo_save_${stamp}.json`;
+};
+$('btnImport').onclick=()=>{
+  if(conflict||serverVersion==='damaged'){ $('saveStatus').textContent=serverVersion==='damaged'?'⚠ 主存档损坏，请先从「我的方案 → 自动存档备份」恢复':'⚠ 其他页面已更新共享存档，请先刷新后再导入'; return; }
+  $('importFile').click();
+};
+$('importFile').onchange=async e=>{
+  const file=e.target.files?.[0];
+  e.target.value='';
+  if(!file) return;
+  if(conflict||serverVersion==='damaged'){
+    $('saveStatus').textContent=serverVersion==='damaged'?'⚠ 主存档损坏，请先从「我的方案 → 自动存档备份」恢复':'⚠ 其他页面已更新共享存档，请先刷新后再导入';
+    return;
+  }
+  try{
+    const d=JSON.parse(await file.text());
+    if(!validSaveData(d)) throw new Error('存档格式不正确');
+    const placed=Object.values(d.assign).filter(v=>v!=null).length;
+    const planCount=Array.isArray(d.plans)?d.plans.length:0;
+    if(!confirm(`确认导入「${file.name}」？\n包含 ${d.heroes.length} 名英雄、${placed} 个已上阵阵位、${planCount} 套方案。\n当前数据将被替换（支持撤销）。`)) return;
+    if(conflict||serverVersion==='damaged'){
+      $('saveStatus').textContent=serverVersion==='damaged'?'⚠ 主存档损坏，已取消导入':'⚠ 其他页面已更新共享存档，已取消导入';
+      return;
+    }
+    pushUndo();
+    applySave(d);
+    selSlot=null;
+    renderFilterChips(); renderHeroes(); renderAll();
+    $('saveStatus').textContent=`✔ 已导入存档（${heroes.length} 英雄），可撤销`;
+  }catch(err){
+    $('saveStatus').textContent='⚠ 导入失败：'+err.message;
+  }
+};
 
 /* ================= persistence (localStorage) ================= */
 const LS_KEY='tlc-save-v1';
@@ -1227,7 +2325,7 @@ $('restoreBackup').onclick=async()=>{
     if(!r.ok) throw new Error(r.status);
     const d=await r.json();
     const damaged=serverVersion==='damaged';
-    if(damaged) undoStack=[];
+    if(damaged){ undoStack=[]; redoStack=[]; updateUndoButtons(); }
     else pushUndo();
     $('syncWarning').hidden=true;
     selSlot=null;
@@ -1321,7 +2419,7 @@ function startProbe(){
       if(!r.ok) return;
       const d=await r.json();
       clearInterval(probeTimer); probeTimer=null; serverMode=true;
-      if(d&&(!lastSavedAt||(d.savedAt||0)>lastSavedAt)){ restoreSave(d,true,pendingPayload?JSON.parse(pendingPayload):null); undoStack=[]; selSlot=null; renderHeroes(); renderAll(false);
+      if(d&&(!lastSavedAt||(d.savedAt||0)>lastSavedAt)){ restoreSave(d,true,pendingPayload?JSON.parse(pendingPayload):null); undoStack=[]; redoStack=[]; updateUndoButtons(); selSlot=null; renderHeroes(); renderAll(false);
         const el=$('saveStatus'); if(el) el.textContent='🌐 服务器已恢复：载入服务器较新数据'; }
       else if(!d){ serverVersion=0; temporaryPool=false; lastState=null; save(); }
       else if((d.savedAt||0)<lastSavedAt) flushSave();
@@ -1335,28 +2433,72 @@ window.addEventListener('pagehide',()=>{
 function applySave(d){
   if(!d||!Array.isArray(d.heroes)) return false;
   renderResult(null);
-  plans=Array.isArray(d.plans)?d.plans.filter(p=>typeof p?.name==='string'&&p.names&&p.units):[];
-  // length-based safe migration of unit arrays (old 9 entries: idx7=assassin, idx8=flier -> new 8: idx7=flier)
-  d.heroes.forEach(h=>{
-    if(Array.isArray(h.unit)&&h.unit.length===9) h.unit.splice(7,1);
-    // Older versions allowed clearing the selected star.
-    h.stars=Math.max(1,Math.min(6,Math.trunc(h.stars)||1));
-  });
-  heroes=d.heroes; heroSeq=d.heroSeq||heroes.reduce((m,h)=>Math.max(m,h.id),0)+1;
-  fillMissingJobs();
-  SLOT_IDS.forEach(s=>{ assign[s]=(d.assign&&d.assign[s]!=null&&heroes.some(h=>h.id===d.assign[s]))?d.assign[s]:null; });
-  if(d.fmtVer===2){
-    if(d.slotUnit) SLOT_IDS.forEach(s=>{ if(d.slotUnit[s]!=null&&d.slotUnit[s]<UNITS.length) slotUnit[s]=d.slotUnit[s]; });
-  } else {
-    // saves written by old pages: unit indices untrusted (cascade mis-mapping pollution); rebuild slot requirements from game defaults
-    SLOT_IDS.forEach(s=>{ slotUnit[s]=CIRCLES[SLOT_CIRCLE[s]].unitDef[s]; });
+  classEvalState=null;
+  if(typeof $==='function'&&$('classEval')&&!$('classEval').hidden) openClassEval(false);
+  plans=Array.isArray(d.plans)?d.plans.filter(p=>typeof p?.name==='string'&&p.names&&typeof p.names==='object'&&p.units&&typeof p.units==='object'):[];
+  const usedIds=new Set();
+  let maxId=0;
+  for(const h of d.heroes){
+    if(Number.isSafeInteger(h?.id)&&h.id>0&&!usedIds.has(h.id)){
+      usedIds.add(h.id);
+      if(h.id>maxId) maxId=h.id;
+    }
   }
-  // self-heal: drop placements violating current slot unit requirements
-  SLOT_IDS.forEach(s=>{ const h=heroes.find(x=>x.id===assign[s]); if(h&&(h.excluded||!h.unit[slotUnit[s]])) assign[s]=null; });
+  const seenIds=new Set();
+  const cleanHeroes=[];
+  for(const h of d.heroes){
+    if(!h||typeof h.name!=='string') continue;
+    let id=h.id;
+    if(!Number.isSafeInteger(id)||id<=0||seenIds.has(id)) id=++maxId;
+    seenIds.add(id);
+    h.id=id;
+    // length-based safe migration of unit arrays (old 9 entries: idx7=assassin, idx8=flier -> new 8: idx7=flier)
+    const rawUnit=Array.isArray(h.unit)?[...h.unit]:[];
+    if(rawUnit.length===9) rawUnit.splice(7,1);
+    h.unit=Array.from({length:UNITS.length},(_,i)=>Boolean(rawUnit[i]));
+    const rawTags=Array.isArray(h.tags)?h.tags:[];
+    h.tags=Array.from({length:12},(_,i)=>Boolean(rawTags[i]));
+    // Older versions allowed clearing the selected star.
+    h.stars=Math.max(1,Math.min(6,Number.isFinite(h.stars)?Math.trunc(h.stars)||1:1));
+    if(Array.isArray(h.jobs)){
+      const validJobs=[...new Set(h.jobs.filter(i=>Number.isInteger(i)&&i>=0&&i<UNITS.length))];
+      if(validJobs.length) h.jobs=validJobs;
+      else delete h.jobs;
+    } else delete h.jobs;
+    if(Array.isArray(h.dropped)) h.dropped=h.dropped.filter(t=>typeof t==='string');
+    else delete h.dropped;
+    cleanHeroes.push(h);
+  }
+  heroes=cleanHeroes;
+  heroSeq=Math.max(Number.isSafeInteger(d.heroSeq)&&d.heroSeq>0?d.heroSeq:1,maxId+1);
+  fillMissingJobs();
+  // Always start from game defaults so partial fmtVer:2 imports never bleed stale slot classes.
+  SLOT_IDS.forEach(s=>{ slotUnit[s]=CIRCLES[SLOT_CIRCLE[s]].unitDef[s]; });
+  if(d.fmtVer===2&&d.slotUnit&&typeof d.slotUnit==='object'){
+    SLOT_IDS.forEach(s=>{
+      const u=d.slotUnit[s];
+      if(Number.isInteger(u)&&u>=0&&u<UNITS.length) slotUnit[s]=u;
+    });
+  }
+  const byId=new Map(heroes.map(h=>[h.id,h]));
+  const placedIds=new Set();
+  SLOT_IDS.forEach(s=>{
+    const id=d.assign&&d.assign[s]!=null?d.assign[s]:null;
+    const h=id!=null?byId.get(id):null;
+    // Enforce global exclusivity and self-heal invalid/excluded placements.
+    if(h&&!placedIds.has(h.id)&&!h.excluded&&h.unit[slotUnit[s]]){
+      assign[s]=h.id;
+      placedIds.add(h.id);
+    } else {
+      assign[s]=null;
+    }
+  });
   lockedSlots=new Set(Array.isArray(d.lockedSlots)?SLOT_IDS.filter(s=>assign[s]!=null&&d.lockedSlots.includes(s)):[]);
-  if(Array.isArray(d.tagNames)&&d.tagNames.length===12){
+  if(Array.isArray(d.tagNames)&&d.tagNames.length===12&&d.tagNames.every(t=>typeof t==='string')){
     // legacy short-name saves -> migrate to full archive names (index order unchanged)
-    tagNames=(d.tagNames.join(',')==='主角,光辉,起源,帝国,黑暗,公主,战略,流星,传说,时空,超凡,转生')?[...TAG_NAMES]:d.tagNames;
+    tagNames=(d.tagNames.join(',')==='主角,光辉,起源,帝国,黑暗,公主,战略,流星,传说,时空,超凡,转生')?[...TAG_NAMES]:[...d.tagNames];
+  } else {
+    tagNames=[...TAG_NAMES];
   }
   return true;
 }

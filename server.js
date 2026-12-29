@@ -12,15 +12,21 @@ const { exec, spawn } = require('child_process');
 const SEA = (() => { try { return require('node:sea').isSea(); } catch (e) { return false; } })(); // single-exe (SEA) form
 const ROOT = SEA ? path.dirname(process.execPath) : __dirname;
 const selfArgs = m => SEA ? [m] : [__filename, m]; // SEA argv has no script slot
-const DATA = path.join(ROOT, 'data'); // personal data (static 403, excluded from sharing)
-const FILE = {
-  save: path.join(DATA, 'heroes_data.json'),
-  backups: path.join(DATA, 'backups'),
-  auth: path.join(DATA, 'shaiyou_auth.json'),
-  archive: path.join(DATA, 'shaiyou_archive.json'),
-  log: path.join(ROOT, 'server.log'),
-  pack: path.join(ROOT, 'assets.pack'),
+const makeFiles = root => {
+  const data = path.join(root, 'data'); // personal data (static 403, excluded from sharing)
+  return {
+    root,
+    data,
+    save: path.join(data, 'heroes_data.json'),
+    backups: path.join(data, 'backups'),
+    auth: path.join(data, 'shaiyou_auth.json'),
+    archive: path.join(data, 'shaiyou_archive.json'),
+    log: path.join(root, 'server.log'),
+    pack: path.join(root, 'assets.pack'),
+  };
 };
+const FILE = makeFiles(ROOT);
+const DATA = FILE.data;
 const PORT = 8642;
 const URL = 'http://localhost:' + PORT + '/';
 const MIME = {
@@ -32,13 +38,24 @@ const MIME = {
 const mimeOf = f => MIME[path.extname(f).toLowerCase()] || 'application/octet-stream';
 
 // ================= helpers =================
-const portBusy = () => new Promise(r => {
-  const s = net.connect(PORT, '127.0.0.1');
-  s.on('connect', () => { s.end(); r(true); });
-  s.on('error', () => r(false));
-  setTimeout(() => r(false), 1500);
+const portBusy = (port = PORT) => new Promise(r => {
+  let done = false;
+  const finish = ok => { if (!done) { done = true; clearTimeout(t); r(ok); } };
+  const s = net.connect(port, '127.0.0.1');
+  const t = setTimeout(() => { s.destroy(); finish(false); }, 1500);
+  s.on('connect', () => { s.end(); finish(true); });
+  s.on('error', () => finish(false));
 });
-const openBrowser = () => exec('start "" "' + URL + '"', () => {});
+const openBrowser = (url = URL) => {
+  if (process.platform === 'win32') { exec('start "" "' + url + '"', () => {}); return; }
+  const cmd = process.platform === 'darwin' ? 'open' : 'xdg-open';
+  const child = spawn(cmd, [url], { detached: true, stdio: 'ignore' });
+  child.on('error', () => {});
+  child.unref();
+};
+const autostartPath = () => (process.platform === 'win32' && process.env.APPDATA)
+  ? path.join(process.env.APPDATA, 'Microsoft\\Windows\\Start Menu\\Programs\\Startup', 'TLC_Server_Watchdog.vbs')
+  : null;
 const sendJSON = (res, obj, code = 200) => {
   res.writeHead(code, { 'Content-Type': 'application/json;charset=utf-8', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(obj));
@@ -57,48 +74,51 @@ const atomicWrite = (file, buf) => {
 const backupLimit = 20;
 const validSave = d => Array.isArray(d?.heroes) && d.heroes.every(h =>
   typeof h?.name === 'string' && Array.isArray(h.unit) && Array.isArray(h.tags)) &&
-  d.assign && typeof d.assign === 'object' && d.slotUnit && typeof d.slotUnit === 'object' &&
+  d.assign && typeof d.assign === 'object' && !Array.isArray(d.assign) &&
+  d.slotUnit && typeof d.slotUnit === 'object' && !Array.isArray(d.slotUnit) &&
   (d.savedAt == null || Number.isSafeInteger(d.savedAt));
-function currentSave() {
-  if (!fs.existsSync(FILE.save)) return { data: null, version: 0 };
-  const raw = fs.readFileSync(FILE.save);
-  try {
-    const data = JSON.parse(raw.toString('utf8'));
-    if (validSave(data)) return { data, version: data.savedAt || 0 };
-  } catch (e) { /* Preserve unreadable files for manual recovery. */ }
-  return { damaged: raw, version: 'damaged' };
-}
-const backupPath = id => path.join(FILE.backups, `save-${id}.json`);
-function backupIds() {
-  if (!fs.existsSync(FILE.backups)) return [];
-  return fs.readdirSync(FILE.backups).filter(n => /^save-\d{13}\.json$/.test(n))
-    .map(n => n.slice(5, 18)).sort().reverse();
-}
-function backupList() {
-  const entries = [];
-  for (const id of backupIds().slice(0, backupLimit)) {
+function createStore(files) {
+  const currentSave = () => {
+    if (!fs.existsSync(files.save)) return { data: null, version: 0 };
+    const raw = fs.readFileSync(files.save);
     try {
-      const d = JSON.parse(fs.readFileSync(backupPath(id), 'utf8'));
-      if (validSave(d)) entries.push({ id, savedAt: d.savedAt || Number(id), heroes: d.heroes.length,
-        placed: Object.values(d.assign).filter(v => v != null).length, plans: d.plans?.length || 0 });
-    } catch (e) { /* One unreadable snapshot must not hide the others. */ }
-  }
-  return entries;
+      const data = JSON.parse(raw.toString('utf8'));
+      if (validSave(data)) return { data, version: data.savedAt || 0 };
+    } catch (e) { /* Preserve unreadable files for manual recovery. */ }
+    return { damaged: raw, version: 'damaged' };
+  };
+  const backupPath = id => path.join(files.backups, `save-${id}.json`);
+  const backupIds = () => {
+    if (!fs.existsSync(files.backups)) return [];
+    return fs.readdirSync(files.backups).filter(n => /^save-\d{13}\.json$/.test(n))
+      .map(n => n.slice(5, 18)).sort().reverse();
+  };
+  const backupList = () => {
+    const entries = [];
+    for (const id of backupIds().slice(0, backupLimit)) {
+      try {
+        const d = JSON.parse(fs.readFileSync(backupPath(id), 'utf8'));
+        if (validSave(d)) entries.push({ id, savedAt: d.savedAt || Number(id), heroes: d.heroes.length,
+          placed: Object.values(d.assign).filter(v => v != null).length, plans: d.plans?.length || 0 });
+      } catch (e) { /* One unreadable snapshot must not hide the others. */ }
+    }
+    return entries;
+  };
+  const writeSave = body => {
+    if (!fs.existsSync(files.save)) return atomicWrite(files.save, body);
+    const previous = fs.readFileSync(files.save, 'utf8');
+    if (previous === body) return;
+    const ids = backupIds();
+    const id = Math.max(Date.now(), Number(ids[0] || 0) + 1);
+    // A failed snapshot must leave the original intact, including on restore.
+    atomicWrite(backupPath(id), previous);
+    atomicWrite(files.save, body);
+    for (const old of ids.slice(backupLimit - 1)) {
+      try { fs.unlinkSync(backupPath(old)); } catch (e) { /* Retry on the next save. */ }
+    }
+  };
+  return { currentSave, backupPath, backupIds, backupList, writeSave };
 }
-function writeSave(body) {
-  if (!fs.existsSync(FILE.save)) return atomicWrite(FILE.save, body);
-  const previous = fs.readFileSync(FILE.save, 'utf8');
-  if (previous === body) return;
-  const ids = backupIds();
-  const id = Math.max(Date.now(), Number(ids[0] || 0) + 1);
-  // A failed snapshot must leave the original intact, including on restore.
-  atomicWrite(backupPath(id), previous);
-  atomicWrite(FILE.save, body);
-  for (const old of ids.slice(backupLimit - 1)) {
-    try { fs.unlinkSync(backupPath(old)); } catch (e) { /* Retry on the next save. */ }
-  }
-}
-const localHosts = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`]);
 const publicFiles = new Set(['/index.html', '/app.js', '/model.js', '/style.css']);
 const assetPath = /^\/assets\/(?:avatars\/(?:index\.json|hero-\d+\.webp)|icons\/(?:index\.json|(?:camp|unit)-\d+\.png)|fonts\/[\w-]+\.(?:otf|ttf|woff2))$/;
 function allowAPI(req) {
@@ -111,64 +131,86 @@ function allowAPI(req) {
 
 // ================= asset pack TLP1 codec (single source of format) =================
 // layout: 'TLP1' + u32 manifestLen + manifest JSON{name:{o,len,mime}} + concatenated blobs
-const Pack = {
-  fd: null, map: null, base: 0,
-  load() {
-    if (this.fd) { fs.closeSync(this.fd); this.fd = null; this.map = null; }
-    if (!fs.existsSync(FILE.pack)) return;
-    const fd = fs.openSync(FILE.pack, 'r');
-    const head = Buffer.alloc(8);
-    fs.readSync(fd, head, 0, 8, 0);
-    if (head.toString('ascii', 0, 4) !== 'TLP1') { fs.closeSync(fd); return; }
-    const ml = head.readUInt32LE(4);
-    const mb = Buffer.alloc(ml);
-    fs.readSync(fd, mb, 0, ml, 8);
-    this.fd = fd; this.map = JSON.parse(mb.toString('utf8')); this.base = 8 + ml;
-  },
-  read(name) {
-    const e = this.map && this.map[name];
-    if (!e) return null;
-    const buf = Buffer.alloc(e.len);
-    fs.readSync(this.fd, buf, 0, e.len, this.base + e.o);
-    return buf;
-  },
-  serve(name, res) {
-    const e = this.map && this.map[name];
-    if (!e) { res.writeHead(404); res.end('not found'); return; }
-    res.writeHead(200, { 'Content-Type': e.mime, 'Cache-Control': 'no-store' });
-    res.end(this.read(name));
-  },
-  entries() { // existing pack as base + assets/ dir overrides (incremental merge)
-    const out = new Map();
-    this.load();
-    if (this.map) for (const name of Object.keys(this.map)) out.set(name, this.read(name));
-    const dir = path.join(ROOT, 'assets');
-    const walk = rel => {
-      for (const f of fs.readdirSync(path.join(dir, rel))) {
-        const r = rel ? rel + '/' + f : f;
-        const q = path.join(dir, r);
-        if (fs.statSync(q).isDirectory()) { walk(r); continue; }
-        if (!f.endsWith('.pack')) out.set(r, fs.readFileSync(q));
+function createPack(files) {
+  return {
+    fd: null, map: null, base: 0,
+    load() {
+      this.close();
+      if (!fs.existsSync(files.pack)) return;
+      const fd = fs.openSync(files.pack, 'r');
+      try {
+        const head = Buffer.alloc(8);
+        if (fs.readSync(fd, head, 0, 8, 0) < 8 || head.toString('ascii', 0, 4) !== 'TLP1') {
+          fs.closeSync(fd);
+          return;
+        }
+        const ml = head.readUInt32LE(4);
+        const mb = Buffer.alloc(ml);
+        if (fs.readSync(fd, mb, 0, ml, 8) < ml) {
+          fs.closeSync(fd);
+          return;
+        }
+        const parsed = JSON.parse(mb.toString('utf8'));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          fs.closeSync(fd);
+          return;
+        }
+        this.map = parsed;
+        this.base = 8 + ml;
+        this.fd = fd;
+      } catch (e) {
+        fs.closeSync(fd);
       }
-    };
-    if (fs.existsSync(dir)) walk('');
-    return out;
-  },
-  build(entries) {
-    const map = {}; const blobs = []; let off = 0;
-    for (const [name, buf] of entries) {
-      map[name] = { o: off, len: buf.length, mime: mimeOf(name) };
-      blobs.push(buf); off += buf.length;
-    }
-    const manifest = Buffer.from(JSON.stringify(map), 'utf8');
-    const head = Buffer.alloc(8);
-    head.write('TLP1', 0, 'ascii'); head.writeUInt32LE(manifest.length, 4);
-    if (this.fd) { fs.closeSync(this.fd); this.fd = null; this.map = null; } // release handle before rename (Windows)
-    atomicWrite(FILE.pack, Buffer.concat([head, manifest, ...blobs]));
-    this.load();
-    return Object.keys(map).length;
-  },
-};
+    },
+    close() {
+      if (this.fd !== null) { fs.closeSync(this.fd); this.fd = null; this.map = null; }
+    },
+    read(name) {
+      const e = this.map && this.map[name];
+      if (!e) return null;
+      const buf = Buffer.alloc(e.len);
+      fs.readSync(this.fd, buf, 0, e.len, this.base + e.o);
+      return buf;
+    },
+    serve(name, res) {
+      const e = this.map && this.map[name];
+      if (!e) { res.writeHead(404); res.end('not found'); return; }
+      res.writeHead(200, { 'Content-Type': e.mime, 'Cache-Control': 'no-store' });
+      res.end(this.read(name));
+    },
+    entries() { // existing pack as base + assets/ dir overrides (incremental merge)
+      const out = new Map();
+      this.load();
+      if (this.map) for (const name of Object.keys(this.map)) out.set(name, this.read(name));
+      const dir = path.join(files.root, 'assets');
+      const walk = rel => {
+        for (const f of fs.readdirSync(path.join(dir, rel))) {
+          const r = rel ? rel + '/' + f : f;
+          const q = path.join(dir, r);
+          if (fs.statSync(q).isDirectory()) { walk(r); continue; }
+          if (!f.endsWith('.pack')) out.set(r, fs.readFileSync(q));
+        }
+      };
+      if (fs.existsSync(dir)) walk('');
+      return out;
+    },
+    build(entries) {
+      const map = {}; const blobs = []; let off = 0;
+      for (const [name, buf] of entries) {
+        map[name] = { o: off, len: buf.length, mime: mimeOf(name) };
+        blobs.push(buf); off += buf.length;
+      }
+      const manifest = Buffer.from(JSON.stringify(map), 'utf8');
+      const head = Buffer.alloc(8);
+      head.write('TLP1', 0, 'ascii'); head.writeUInt32LE(manifest.length, 4);
+      this.close(); // release handle before rename (Windows)
+      atomicWrite(files.pack, Buffer.concat([head, manifest, ...blobs]));
+      this.load();
+      return Object.keys(map).length;
+    },
+  };
+}
+const Pack = createPack(FILE);
 
 // ================= hero archive update (WeChat mini-program API) =================
 function exclusiveTroop(detail) {
@@ -179,8 +221,8 @@ function exclusiveTroop(detail) {
   if (!troop || !top.length) return undefined;
   return top.some(j => j.name !== d.sp.job && j.troop === troop) ? null : troop;
 }
-async function updateArchive() {
-  const key = JSON.parse(fs.readFileSync(FILE.auth, 'utf8')).access_key;
+async function updateArchive(files = FILE) {
+  const key = JSON.parse(fs.readFileSync(files.auth, 'utf8')).access_key;
   const base = 'https://mp-api.app.workbuddy.host/.cloud/database/rest/heroes';
   const all = [];
   for (let off = 0; ; off += 500) {
@@ -192,9 +234,15 @@ async function updateArchive() {
     await new Promise(rs => setTimeout(rs, 300));
   }
   const slim = { heroes: all.map(x => ({ pkey: x.pkey, name: x.name, nickname: x.nickname, rarity: x.rarity, camps: x.camps, troops: x.troops, sort_order: x.sort_order, icon: x.icon, spOnly: exclusiveTroop(x.detail) })) };
-  const oldNames = fs.existsSync(FILE.archive) ? JSON.parse(fs.readFileSync(FILE.archive, 'utf8')).heroes.map(h => h.name) : [];
+  let oldNames = [];
+  if (fs.existsSync(files.archive)) {
+    try {
+      const prev = JSON.parse(fs.readFileSync(files.archive, 'utf8'));
+      if (Array.isArray(prev?.heroes)) oldNames = prev.heroes.map(h => h.name);
+    } catch (e) { /* Overwrite damaged archive cleanly. */ }
+  }
   const newNames = slim.heroes.map(h => h.name);
-  atomicWrite(FILE.archive, JSON.stringify(slim)); // personal file has no long-lived handle; atomic replace safe while running
+  atomicWrite(files.archive, JSON.stringify(slim)); // personal file has no long-lived handle; atomic replace safe while running
   return {
     total: slim.heroes.length,
     added: newNames.filter(n => !oldNames.includes(n)),
@@ -222,7 +270,11 @@ function launch() {
   });
 }
 function installAutostart() {
-  const dst = path.join(process.env.APPDATA, 'Microsoft\\Windows\\Start Menu\\Programs\\Startup', 'TLC_Server_Watchdog.vbs');
+  const dst = autostartPath();
+  if (!dst) {
+    console.error('autostart is only supported on Windows (APPDATA is not set)');
+    process.exit(1);
+  }
   const run = SEA
     ? 'sh.Run """' + path.join(ROOT, 'tisreo.exe') + '"" --supervise", 0, False'
     : 'sh.Run "cmd /c node ""' + path.join(ROOT, 'server.js') + '"" --supervise", 0, False';
@@ -243,59 +295,82 @@ function unpackAssets() {
     fs.mkdirSync(path.dirname(dst), { recursive: true });
     fs.writeFileSync(dst, Pack.read(name));
   }
-  fs.closeSync(Pack.fd); Pack.fd = null; Pack.map = null;
+  Pack.close();
   fs.unlinkSync(FILE.pack);
   console.log('unpacked ' + n + ' entries, pack removed');
 }
 
+async function getStatus(root = ROOT, port = PORT) {
+  const files = root === ROOT ? FILE : makeFiles(root);
+  const store = createStore(files);
+  const pack = createPack(files);
+  const busy = await portBusy(port);
+  let packEntries;
+  try {
+    pack.load();
+    packEntries = pack.map ? Object.keys(pack.map).length : 0;
+  } finally {
+    pack.close();
+  }
+  const current = store.currentSave();
+  let arch = null;
+  try {
+    if (fs.existsSync(files.archive)) arch = JSON.parse(fs.readFileSync(files.archive, 'utf8'));
+  } catch (e) { /* Damaged archive should not crash status. */ }
+  const vbs = autostartPath();
+  const save = current.data;
+  return {
+    server: busy ? `listening :${port}` : 'down',
+    autostart: Boolean(vbs && fs.existsSync(vbs)),
+    packEntries,
+    archiveHeroes: Array.isArray(arch?.heroes) ? arch.heroes.length : 0,
+    saveDamaged: Boolean(current.damaged),
+    saveHeroes: save && save.heroes ? save.heroes.length : 0,
+    placed: save && save.assign ? Object.values(save.assign).filter(v => v != null).length : 0,
+  };
+}
 function status() {
-  portBusy().then(busy => {
-    Pack.load();
-    const save = fs.existsSync(FILE.save) ? JSON.parse(fs.readFileSync(FILE.save, 'utf8')) : null;
-    const arch = fs.existsSync(FILE.archive) ? JSON.parse(fs.readFileSync(FILE.archive, 'utf8')) : null;
-    const vbs = path.join(process.env.APPDATA, 'Microsoft\\Windows\\Start Menu\\Programs\\Startup', 'TLC_Server_Watchdog.vbs');
-    console.log(JSON.stringify({
-      server: busy ? 'listening :8642' : 'down',
-      autostart: fs.existsSync(vbs),
-      packEntries: Pack.map ? Object.keys(Pack.map).length : 0,
-      archiveHeroes: arch ? arch.heroes.length : 0,
-      saveHeroes: save && save.heroes ? save.heroes.length : 0,
-      placed: save && save.assign ? Object.values(save.assign).filter(v => v != null).length : 0,
-    }, null, 1));
-  });
+  getStatus().then(info => console.log(JSON.stringify(info, null, 1)));
 }
 
 // ================= HTTP server =================
-function serve() {
-  Pack.load();
-  http.createServer((req, res) => {
+function createAppServer(options = {}) {
+  const root = options.root || ROOT;
+  const files = root === ROOT ? FILE : makeFiles(root);
+  const store = createStore(files);
+  const pack = options.pack || (root === ROOT ? Pack : createPack(files));
+  pack.load();
+  const server = http.createServer((req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     res.setHeader('Referrer-Policy', 'same-origin');
     res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; img-src 'self' data: https://shaiyou-imgcdn.app.workbuddy.host; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
-    if (!localHosts.has(req.headers.host)) { res.writeHead(403); res.end(); return; }
+    const activePort = server.address()?.port || options.port || PORT;
+    if (req.headers.host !== `localhost:${activePort}` && req.headers.host !== `127.0.0.1:${activePort}`) {
+      res.writeHead(403); res.end(); return;
+    }
     const u = req.url.split('?')[0];
     if (u.startsWith('/api/')) {
       if (!allowAPI(req)) { sendJSON(res, { ok: false }, 403); return; }
       if (u === '/api/backups' && req.method === 'GET') {
-        try { sendJSON(res, backupList()); }
+        try { sendJSON(res, store.backupList()); }
         catch (e) { sendJSON(res, { ok: false }, 500); }
         return;
       }
       const restore = /^\/api\/backups\/(\d{13})$/.exec(u);
       if (restore && req.method === 'POST') {
         try {
-          const file = backupPath(restore[1]);
+          const file = store.backupPath(restore[1]);
           if (!fs.existsSync(file)) { sendJSON(res, { ok: false }, 404); return; }
           const d = JSON.parse(fs.readFileSync(file, 'utf8'));
           if (!validSave(d)) { sendJSON(res, { ok: false }, 400); return; }
-          const { version, damaged } = currentSave();
+          const { version, damaged } = store.currentSave();
           if (req.headers['if-match'] !== `"${version}"`) { sendJSON(res, { ok: false }, 409); return; }
           d.savedAt = Math.max(Date.now(), (damaged ? d.savedAt || 0 : version) + 1);
           if (damaged) {
-            fs.writeFileSync(path.join(DATA, `damaged-${Date.now()}.json`), damaged, { flag: 'wx' });
-            atomicWrite(FILE.save, JSON.stringify(d));
-          } else writeSave(JSON.stringify(d));
+            fs.writeFileSync(path.join(files.data, `damaged-${Date.now()}.json`), damaged, { flag: 'wx' });
+            atomicWrite(files.save, JSON.stringify(d));
+          } else store.writeSave(JSON.stringify(d));
           sendJSON(res, d);
         } catch (e) { sendJSON(res, { ok: false }, 500); }
         return;
@@ -303,7 +378,7 @@ function serve() {
       if (u === '/api/data') {
         if (req.method === 'GET') {
           try {
-            const current = currentSave();
+            const current = store.currentSave();
             if (current.damaged) sendJSON(res, { damaged: true }, 422);
             else sendJSON(res, current.data);
           }
@@ -324,7 +399,7 @@ function serve() {
               sendJSON(res, { ok: false }, 400); return;
             }
             try {
-              const current = currentSave();
+              const current = store.currentSave();
               if (current.damaged) { sendJSON(res, { damaged: true }, 422); return; }
               // Beacons cannot set If-Match. Check the version after the entire body arrives.
               const base = new URLSearchParams(req.url.split('?')[1]).get('base');
@@ -334,7 +409,7 @@ function serve() {
               if (base !== String(current.version) || !(data.savedAt > current.version)) {
                 sendJSON(res, { ok: false }, 409); return;
               }
-              writeSave(body); sendJSON(res, { ok: true });
+              store.writeSave(body); sendJSON(res, { ok: true });
             }
             catch (e) { sendJSON(res, { ok: false }, 500); }
           });
@@ -344,7 +419,7 @@ function serve() {
       }
       if (u === '/api/update-archive') {
         if (req.method !== 'POST') { res.writeHead(405); res.end(); return; }
-        updateArchive().then(r => sendJSON(res, Object.assign({ ok: true }, r)))
+        updateArchive(files).then(r => sendJSON(res, Object.assign({ ok: true }, r)))
           .catch(() => sendJSON(res, { ok: false, error: 'Catalogue refresh failed' }, 502));
         return;
       }
@@ -352,15 +427,20 @@ function serve() {
     }
     if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); res.end(); return; }
     if (u.startsWith('/data/')) { res.writeHead(403); res.end(); return; }
-    if (u === '/shaiyou_archive.json') { sendFile(res, FILE.archive); return; } // explicit archive route
+    if (u === '/shaiyou_archive.json') { sendFile(res, files.archive); return; } // explicit archive route
     if (assetPath.test(u)) {
-      if (Pack.map) Pack.serve(u.slice(8), res);
-      else sendFile(res, path.join(ROOT, u));
+      if (pack.map) pack.serve(u.slice(8), res);
+      else sendFile(res, path.join(root, u));
       return;
     }
-    if (u === '/' || publicFiles.has(u)) { sendFile(res, path.join(ROOT, u === '/' ? 'index.html' : u)); return; }
+    if (u === '/' || publicFiles.has(u)) { sendFile(res, path.join(root, u === '/' ? 'index.html' : u)); return; }
     res.writeHead(404); res.end();
-  }).listen(PORT, '127.0.0.1', () => {
+  });
+  server.on('close', () => { if (pack !== Pack) pack.close(); });
+  return server;
+}
+function serve() {
+  createAppServer().listen(PORT, '127.0.0.1', () => {
     console.log('Tisreo calculator serving: ' + URL + '  (save: data/heroes_data.json, Ctrl+C to stop)');
     openBrowser();
   });
@@ -368,14 +448,18 @@ function serve() {
 
 // ================= mode dispatch =================
 // SEA argv=[exe, ...userArgs]; node argv=[node, script, ...userArgs]
-const mode = process.argv[2] || (SEA && (process.argv[1] || '').startsWith('--') ? process.argv[1] : undefined);
-if (mode === '--supervise') supervise();
-else if (mode === '--launch') launch();
-else if (mode === '--install-autostart') installAutostart();
-else if (mode === '--pack-assets') packAssets();
-else if (mode === '--unpack-assets') unpackAssets();
-else if (mode === '--update-archive') updateArchive().then(r => console.log(JSON.stringify(r))).catch(e => { console.error(e.message); process.exit(1); });
-else if (mode === '--status') status();
-else if (mode === '--serve') serve();
-else if (SEA) launch(); // exe double-click = launch entry (no lingering console)
-else serve();
+if (require.main === module || SEA) {
+  const mode = process.argv[2] || (SEA && (process.argv[1] || '').startsWith('--') ? process.argv[1] : undefined);
+  if (mode === '--supervise') supervise();
+  else if (mode === '--launch') launch();
+  else if (mode === '--install-autostart') installAutostart();
+  else if (mode === '--pack-assets') packAssets();
+  else if (mode === '--unpack-assets') unpackAssets();
+  else if (mode === '--update-archive') updateArchive().then(r => console.log(JSON.stringify(r))).catch(e => { console.error(e.message); process.exit(1); });
+  else if (mode === '--status') status();
+  else if (mode === '--serve') serve();
+  else if (SEA) launch(); // exe double-click = launch entry (no lingering console)
+  else serve();
+}
+
+module.exports = { createAppServer, createPack, getStatus, validSave, autostartPath };

@@ -1,5 +1,5 @@
 // Game model constants. Loaded before app.js; classic script, no build.
-/* exported UNITS, TAG_NAMES, TAG_ICONS, CIRCLES, SLOT_IDS, SLOT_CIRCLE, CAMP_ALIAS, UNIT_ALIAS, campIdx, unitIdx */
+/* exported UNITS, UNIT_ORDER, TAG_NAMES, TAG_ICONS, CIRCLES, SLOT_IDS, SLOT_CIRCLE, CAMP_ALIAS, UNIT_ALIAS, campIdx, unitIdx */
 /* ================= domain model (structural changes only here) ================= */
 const UNITS=[
   {n:'法师',c:'<circle cx="12" cy="12" r="10" fill="#8b8f98"/><path d="M12 20V9.5" stroke="#fff" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="6" r="3" fill="#fff"/>'},
@@ -12,6 +12,8 @@ const UNITS=[
   {n:'飞兵',c:'<circle cx="12" cy="12" r="10" fill="#c8b420"/><path d="M5 16c4.2-.4 7.4-3.6 9-9 1 3 2.9 4.7 6 5.4-2.2 3-5.3 4.6-9 5-2.4.3-4.6 0-6-1.4z" fill="#fff" opacity=".92"/>'},
 ];
 const U_MAGE=0,U_PRIEST=1,U_MONSTER=2,U_CAV=3,U_LANCE=4,U_INF=5,U_ARCH=6,U_FLY=7;
+// In-game filter display order (internal UNITS indices remain fixed for save compatibility).
+const UNIT_ORDER=[U_INF,U_LANCE,U_CAV,U_MAGE,U_ARCH,U_FLY,U_PRIEST,U_MONSTER];
 /* camp icons: hand-drawn in game filter-bar style (viewBox 0 0 24 24); order: Protagonist Glory Origin Empire Dark Princess Strategy Meteor Legend Space-Time Beyond Reincarnation */
 const TAG_NAMES = ['主角光环','光辉军团','光之起源','帝国之辉','黑暗轮回','公主联盟','战略大师','流星直击','传说彼端','时空枢纽','超凡领域','梦幻转生'];
 /* names aligned with the assistant archive (2026-12): full camp names, holy->monk; legacy short names kept via aliases */

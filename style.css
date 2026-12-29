@@ -45,8 +45,12 @@
   header h1{margin:0;font-size:18px;color:var(--gold)}
   header .sub{color:var(--dim);font-size:12px;margin-top:2px}
   main{display:flex;gap:14px;padding:14px;align-items:flex-start;flex-wrap:wrap}
-  .left{flex:1 1 560px;min-width:520px}
-  .right{flex:1 1 440px;min-width:400px;display:flex;flex-direction:column;gap:12px}
+  .left{flex:1.15 1 540px;min-width:min(100%,520px)}
+  .right{flex:1 1 420px;min-width:min(100%,400px);display:flex;flex-direction:column;gap:12px}
+  @media (min-width:1024px) and (min-height:800px){
+    .left{position:sticky;top:14px}
+    .left #board{max-height:calc(100vh - 250px);max-width:calc((100vh - 250px) * 1.45);margin-inline:auto}
+  }
   .card{background:color-mix(in srgb,var(--panel),transparent 42%);border:1px solid var(--line);border-radius:18px;padding:12px}
   .card h3{margin:0 0 8px;font-size:14px;color:var(--gold)}
   .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
@@ -55,7 +59,8 @@
   input[type=number]:focus,input[type=text]:focus,select:focus{outline:none;border-color:var(--cyan)}
   input[type=number]{width:70px}
   button{background:color-mix(in srgb,var(--btn),transparent 45%);border:1px solid var(--line);color:var(--text);padding:6px 14px;border-radius:999px;cursor:pointer}
-  button:hover{background:color-mix(in srgb,var(--btn-hover),transparent 35%)}
+  button:hover:not(:disabled){background:color-mix(in srgb,var(--btn-hover),transparent 35%)}
+  button:disabled{opacity:.45;cursor:not-allowed}
   button.primary{background:var(--accent-bg);border-color:var(--gold);color:var(--accent-text);box-shadow:0 4px 16px color-mix(in srgb,var(--accent-bg),transparent 60%),inset 0 1px 0 rgba(255,255,255,.25)}
   #tabs{display:inline-flex;gap:2px;padding:3px;border:1px solid var(--line);border-radius:999px;background:color-mix(in srgb,var(--panel),transparent 50%)}
   .tab{padding:4px 12px;border-radius:999px;border:1px solid transparent;cursor:pointer;background:transparent;color:var(--dim);font-size:13px}
@@ -70,6 +75,16 @@
   .avaCircle{width:84px;height:84px;border-radius:0;border:none;padding:0;background:color-mix(in srgb,var(--node2),transparent 38%);background-size:100% 100%;background-position:center;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;box-shadow:0 2px 8px rgba(0,0,0,.28)}
   .node.empty .avaCircle{border:2px dashed var(--node-empty-border);border-radius:2px;padding:4px;background:color-mix(in srgb,var(--node-empty2),transparent 50%);background-size:cover}
   .node.sel .avaCircle{box-shadow:0 0 0 3px color-mix(in srgb,var(--cyan),transparent 55%)}
+  .node.previewChanged .avaCircle{box-shadow:0 0 0 3px var(--cyan),0 4px 14px color-mix(in srgb,var(--cyan),transparent 55%)}
+  .node.previewNeeds .avaCircle{box-shadow:0 0 0 3px var(--gold),0 4px 14px color-mix(in srgb,var(--gold),transparent 55%)}
+  .previewTag{position:absolute;right:-8px;bottom:-6px;padding:0 5px;border-radius:999px;font-size:10px;font-weight:700;line-height:16px;background:var(--cyan);color:#111;box-shadow:0 2px 6px rgba(0,0,0,.45);z-index:4;pointer-events:none}
+  .previewTag.needs{background:var(--gold);color:#111}
+  :root[data-theme="light"] .previewTag{color:#fff}
+  #previewBanner{margin-bottom:8px;padding:6px 12px;border:1px solid var(--cyan);border-radius:14px;background:color-mix(in srgb,var(--cyan),transparent 88%);font-size:13px}
+  #previewBanner[hidden]{display:none}
+  #previewBanner span{margin-right:auto;color:var(--text);font-weight:500}
+  .badge.up{box-shadow:0 0 0 2px color-mix(in srgb,var(--good),transparent 35%),0 2px 6px rgba(0,0,0,.45)}
+  .badge.down{opacity:.72;border-style:dashed}
   .slotLock{position:absolute;right:-8px;top:-8px;display:grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--badge-bg);color:var(--gold);border:1px solid currentColor;box-shadow:0 2px 5px #0006;z-index:3}
   #picker button[aria-pressed=true]{color:var(--gold);border-color:currentColor}
   .nodeSub{position:absolute;top:100%;left:50%;transform:translateX(-50%);margin-top:3px;display:flex;flex-direction:column;align-items:center;gap:1px;pointer-events:none}
@@ -163,7 +178,13 @@
   .hint{color:var(--dim);font-size:12px}
   #result .as{padding:4px 8px;border:1px solid var(--line);border-radius:6px;margin:4px 0;background:var(--panel2)}
   .chip{display:inline-flex;align-items:center;gap:4px;padding:3px 12px;border-radius:999px;border:1px solid var(--line);background:color-mix(in srgb,var(--panel2),transparent 35%);cursor:pointer;margin:3px 4px 3px 0}
+  .chip.swap{border-color:color-mix(in srgb,var(--cyan),transparent 45%);background:color-mix(in srgb,var(--cyan),transparent 90%)}
+  .chip .swapTag{color:var(--cyan);font-size:11px;font-weight:600}
   .chip.dis{opacity:.35;cursor:not-allowed}
+  #result .resultHead{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  #result .resultHead #resultTitle{margin-right:auto}
+  #btnPreview[aria-pressed=true]{color:var(--cyan);border-color:var(--cyan)}
+  #btnEnableApply[hidden],#btnApply[hidden]{display:none}
   .legend b{margin-right:12px;font-weight:600}
   table{border-collapse:collapse;width:100%}
   td,th{border-bottom:1px solid var(--line);padding:3px 6px;font-size:12px;text-align:left}
@@ -183,8 +204,8 @@
   .resultTable .changed td:first-child{box-shadow:inset 2px 0 var(--cyan)}
   .resultTable .changed td:nth-child(5){font-weight:600}
   .resultTable .onlyChanges .unchanged{display:none}
-  #stoneAnalysis{margin-top:10px;scroll-margin-top:12px}
-  #plans{margin-top:10px;scroll-margin-top:12px}
+  #stoneAnalysis{scroll-margin-top:12px}
+  #plans{scroll-margin-top:12px}
   #plans[hidden]{display:none}
   #closePlans{margin-left:auto}
   #planForm{margin:10px 0}
@@ -195,7 +216,18 @@
   #planRows .conflict{color:var(--red);white-space:normal}
   #planCompare{margin-top:10px}
   #stoneAnalysis[hidden]{display:none}
-  #stoneRows td:nth-last-child(-n+2),#stoneAnalysis th:nth-last-child(-n+2){text-align:right;font-variant-numeric:tabular-nums}
+  #stoneAnalysis .num,#classEval .num{text-align:right;font-variant-numeric:tabular-nums}
+  #classEval{scroll-margin-top:12px}
+  #classEval[hidden]{display:none}
+  #classEval h3 span{margin-right:auto}
+  #classEvalRows .groupStart td{border-top:2px solid color-mix(in srgb,var(--line),var(--text) 14%)}
+  #classEvalRows .bestLine td:not([rowspan]){background:color-mix(in srgb,var(--good),transparent 91%)}
+  #classEvalRows .optLine td:not([rowspan]){background:color-mix(in srgb,var(--cyan),transparent 92%)}
+  #classEvalRows .recTag{display:inline-block;margin-left:4px;padding:0 5px;border-radius:999px;font-size:10px;font-weight:700;line-height:15px;background:color-mix(in srgb,var(--good),transparent 78%);color:var(--good);border:1px solid color-mix(in srgb,var(--good),transparent 45%)}
+  #classEvalRows .recTag.opt{background:color-mix(in srgb,var(--cyan),transparent 80%);color:var(--cyan);border-color:color-mix(in srgb,var(--cyan),transparent 45%)}
+  :root[data-theme="light"] #classEvalRows .recTag{background:var(--good);color:#fff;border-color:var(--good)}
+  :root[data-theme="light"] #classEvalRows .recTag.opt{background:var(--cyan);color:#fff;border-color:var(--cyan)}
+  #classEvalRows button{margin-right:4px}
   #searchProgress{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:35;width:min(420px,calc(100vw - 32px));padding:12px 16px;background:color-mix(in srgb,var(--panel),transparent 8%)}
   #searchProgress[hidden]{display:none}
   #searchTime{font-variant-numeric:tabular-nums}
