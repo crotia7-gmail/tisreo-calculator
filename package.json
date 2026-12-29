@@ -17,6 +17,7 @@
     "pack": "node server.js --pack-assets",
     "unpack": "node server.js --unpack-assets",
     "build:exe": "node build-exe.js",
+    "test": "node --test test.js",
     "lint": "node lint.js",
     "lint:fix": "node lint.js --fix"
   },

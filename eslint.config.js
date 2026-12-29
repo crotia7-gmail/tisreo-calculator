@@ -21,7 +21,7 @@ module.exports = [
     ignores: ['release/**', 'docs/**', 'node_modules/**'],
   },
   {
-    files: ['server.js', 'build-exe.js', 'lint.js', 'eslint.config.js'],
+    files: ['server.js', 'build-exe.js', 'lint.js', 'eslint.config.js', 'test.js'],
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: 'commonjs',

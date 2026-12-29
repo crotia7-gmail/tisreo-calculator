@@ -12,7 +12,7 @@ const { exec, spawn } = require('child_process');
 const SEA = (() => { try { return require('node:sea').isSea(); } catch (e) { return false; } })(); // single-exe (SEA) form
 const ROOT = SEA ? path.dirname(process.execPath) : __dirname;
 const selfArgs = m => SEA ? [m] : [__filename, m]; // SEA argv has no script slot
-const DATA = path.join(ROOT, 'data'); // personal data (static 403, excluded from sharing)
+const DATA = process.env.TISREO_DATA_DIR ? path.resolve(process.env.TISREO_DATA_DIR) : path.join(ROOT, 'data'); // personal data (static 403, excluded from sharing)
 const FILE = {
   save: path.join(DATA, 'heroes_data.json'),
   backups: path.join(DATA, 'backups'),
@@ -21,7 +21,7 @@ const FILE = {
   log: path.join(ROOT, 'server.log'),
   pack: path.join(ROOT, 'assets.pack'),
 };
-const PORT = 8642;
+const PORT = Number(process.env.PORT) || 8642;
 const URL = 'http://localhost:' + PORT + '/';
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
@@ -38,7 +38,18 @@ const portBusy = () => new Promise(r => {
   s.on('error', () => r(false));
   setTimeout(() => r(false), 1500);
 });
-const openBrowser = () => exec('start "" "' + URL + '"', () => {});
+const openBrowser = () => {
+  if (process.env.NO_BROWSER) return;
+  const cmd = process.platform === 'win32'
+    ? 'start "" "' + URL + '"'
+    : process.platform === 'darwin'
+      ? 'open "' + URL + '"'
+      : 'xdg-open "' + URL + '"';
+  exec(cmd, () => {});
+};
+const autostartPath = () => (process.platform === 'win32' && process.env.APPDATA
+  ? path.join(process.env.APPDATA, 'Microsoft\\Windows\\Start Menu\\Programs\\Startup', 'TLC_Server_Watchdog.vbs')
+  : null);
 const sendJSON = (res, obj, code = 200) => {
   res.writeHead(code, { 'Content-Type': 'application/json;charset=utf-8', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(obj));
@@ -222,7 +233,12 @@ function launch() {
   });
 }
 function installAutostart() {
-  const dst = path.join(process.env.APPDATA, 'Microsoft\\Windows\\Start Menu\\Programs\\Startup', 'TLC_Server_Watchdog.vbs');
+  const dst = autostartPath();
+  if (!dst) {
+    console.error('autostart is only supported on Windows');
+    process.exitCode = 1;
+    return;
+  }
   const run = SEA
     ? 'sh.Run """' + path.join(ROOT, 'tisreo.exe') + '"" --supervise", 0, False'
     : 'sh.Run "cmd /c node ""' + path.join(ROOT, 'server.js') + '"" --supervise", 0, False';
@@ -251,14 +267,17 @@ function unpackAssets() {
 function status() {
   portBusy().then(busy => {
     Pack.load();
-    const save = fs.existsSync(FILE.save) ? JSON.parse(fs.readFileSync(FILE.save, 'utf8')) : null;
-    const arch = fs.existsSync(FILE.archive) ? JSON.parse(fs.readFileSync(FILE.archive, 'utf8')) : null;
-    const vbs = path.join(process.env.APPDATA, 'Microsoft\\Windows\\Start Menu\\Programs\\Startup', 'TLC_Server_Watchdog.vbs');
+    const current = currentSave();
+    const save = current.data;
+    let arch = null;
+    try { arch = fs.existsSync(FILE.archive) ? JSON.parse(fs.readFileSync(FILE.archive, 'utf8')) : null; } catch (e) {}
+    const vbs = autostartPath();
     console.log(JSON.stringify({
-      server: busy ? 'listening :8642' : 'down',
-      autostart: fs.existsSync(vbs),
+      server: busy ? `listening :${PORT}` : 'down',
+      autostart: Boolean(vbs && fs.existsSync(vbs)),
       packEntries: Pack.map ? Object.keys(Pack.map).length : 0,
-      archiveHeroes: arch ? arch.heroes.length : 0,
+      archiveHeroes: arch && Array.isArray(arch.heroes) ? arch.heroes.length : 0,
+      saveStatus: current.damaged ? 'damaged' : save ? 'ok' : 'empty',
       saveHeroes: save && save.heroes ? save.heroes.length : 0,
       placed: save && save.assign ? Object.values(save.assign).filter(v => v != null).length : 0,
     }, null, 1));
